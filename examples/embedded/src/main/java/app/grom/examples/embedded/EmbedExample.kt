@@ -79,7 +79,10 @@ object EmbedExample {
      * Not from `Application.onCreate`: on Android 12+ a foreground-service start
      * from the background is refused, and the refusal would be hidden behind a
      * spin that never ends. [GromEmbed.AUTO_PORT] keeps the server away from a
-     * standalone Grom's 47001 without asking the operator what a port is.
+     * standalone Grom's 47001 without asking the operator what a port is — and
+     * the same on the data plane (D113), whose default 47002 a standalone Grom
+     * also holds. Both choices are returned, so the host can show them instead
+     * of guessing.
      *
      * The returned message is a start *request*, not a health claim; ask
      * [health] for the measurement.
@@ -94,12 +97,24 @@ object EmbedExample {
                 projectId = "embed-demo",
                 projectTitle = "Embed demo",
                 noticeVersion = NOTICE_VERSION,
-                controlPort = GromEmbed.AUTO_PORT
+                controlPort = GromEmbed.AUTO_PORT,
+                dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT
             )
         )
         if (!result.requested) return EmbedMessages.startRefused(result.reason, result.detail)
         return EmbedMessages.startRefused(null)
     }
+
+    /**
+     * The two halves of the boot recipe (D113).
+     *
+     * `enableStartOnBoot` is the operator's opt-in. The receiver that makes it
+     * do anything is declared by the **host** (TWO-IN-ONE §3.4.1) and checked by
+     * `tools/check-embed`, because a library cannot add a component the host did
+     * not ask for — and this module is a library with no manifest of its own.
+     */
+    fun enableStartOnBoot(context: Context, enabled: Boolean) =
+        GromEmbed.setStartOnBoot(context, enabled)
 
     /** Stops the server and the heartbeat. Nothing on disk is deleted. */
     fun stop(context: Context) = GromEmbed.stop(context)

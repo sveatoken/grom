@@ -182,6 +182,11 @@ GRADLE
 cat > "$WORK/hostapp/src/main/AndroidManifest.xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- D113: the boot receiver is declared by the HOST. A library manifest may
+         not add a component the host did not ask for, so TWO-IN-ONE §3.4.1 is
+         the only place this exists — and this gate builds it. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <application android:label="Embed gate host">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
@@ -189,6 +194,16 @@ cat > "$WORK/hostapp/src/main/AndroidManifest.xml" <<'XML'
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name="app.grom.server.service.BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
 XML
@@ -215,13 +230,22 @@ class MainActivity : Activity() {
             GromEmbed.recordConsent(this, noticeVersion = "1", granted = true)
         }
 
+        // D113: the two halves of the boot recipe. The manifest declares the
+        // receiver; this line is the operator's opt-in, and without it the
+        // receiver does nothing.
+        GromEmbed.setStartOnBoot(this, GromEmbed.startOnBoot(this))
+
         val result = GromEmbed.start(
             this,
             GromEmbed.Options(
                 projectId = "embed-gate",
                 projectTitle = "Embed gate",
                 noticeVersion = "1",
-                controlPort = GromEmbed.AUTO_PORT
+                controlPort = GromEmbed.AUTO_PORT,
+                // The data plane defaults to 47002 for the standalone app and
+                // for every host, so a host that expects to coexist asks for
+                // its own.
+                dataPlanePort = GromEmbed.AUTO_PORT
             )
         ) { registered -> if (registered) Unit }
 
@@ -229,8 +253,16 @@ class MainActivity : Activity() {
             when (result.reason) {
                 EmbedConsent.REQUIRED, EmbedConsent.OUTDATED -> Unit
                 "PORT_IN_USE" -> Unit
+                "PORT_CONFLICT" -> Unit
+                "BAD_DATA_PLANE_PORT" -> Unit
                 else -> Unit
             }
+        } else {
+            // Both chosen ports are returned, not assumed.
+            if (result.port > 0 && result.dataPlanePort > 0) Unit
+            val saved = GromEmbed.dataPlanePort(this)
+            if (saved == result.dataPlanePort || saved > 0) Unit
+            GromEmbed.setDataPlanePort(this, saved)
         }
 
         GromEmbed.health(this) { health: EmbedHealth ->
@@ -279,6 +311,16 @@ if [ -f "$APK" ]; then
     bash -c "grep -q 'app.grom.server.service.GromService' '$WORK/hostapp/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml' && grep -q 'android:exported=\"false\"' '$WORK/hostapp/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml'"
   check "the host did not have to ask for an IPC permission" \
     bash -c "! grep -q 'BIND_GROMSERVER' '$WORK/hostapp/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml'"
+
+  MERGED="$WORK/hostapp/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"
+  # D113: the documented boot recipe has to survive the merge, or a host that
+  # copied §3.4.1 literally would ship a server that never comes back.
+  check "the documented boot receiver reaches the merged manifest" \
+    bash -c "grep -q 'app.grom.server.service.BootReceiver' '$MERGED' && grep -q 'android.intent.action.BOOT_COMPLETED' '$MERGED'"
+  check "the host carries the boot permission the recipe asks for" \
+    bash -c "grep -q 'RECEIVE_BOOT_COMPLETED' '$MERGED'"
+  check "the engine did not declare a boot receiver on the host's behalf" \
+    bash -c "! grep -q 'BOOT_COMPLETED' engine/src/main/AndroidManifest.xml"
 else
   echo "  FAIL no APK at $APK" >&2
   FAIL=$((FAIL + 1))

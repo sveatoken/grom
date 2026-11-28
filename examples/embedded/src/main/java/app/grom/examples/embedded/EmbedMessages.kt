@@ -100,6 +100,9 @@ object EmbedMessages {
             "The server's agent kept crashing and was stopped."
         "DATA_PLANE_NOT_RUNNING" ->
             "The public API is switched on but is not listening, so other devices cannot reach it."
+        "DATA_PLANE_BIND_FAILED" ->
+            "Another application is already using the port the public API needs. " +
+                "Choose a different port, or let Grom pick one."
         "PROCESS_NO_RUNTIME" ->
             "There is no local runtime in this build, so features that need one are unavailable."
         "EXIT_LOW_MEMORY" -> "Android ended the server because memory was low."

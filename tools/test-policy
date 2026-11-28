@@ -540,6 +540,33 @@ check "the embedded example is a real module in the gate and in ci" \
 check "the engine does not pretend to fix its consumer's packaging" \
   bash -c "! grep -qE '^[[:space:]]*packaging \{' engine/build.gradle.kts"
 
+# 86. Two embedded servers could not share a phone (D113). The control port had
+#     been choosable since D85/D89, and that was only half the problem: the data
+#     plane defaulted to 47002 for the standalone app and for every host, so the
+#     second server could never bind it while its control plane looked healthy.
+#     The port decision must therefore exist for both planes, with the same
+#     rules, an automatic band that cannot collide by construction, and no
+#     silent fallback when the band is full.
+check "the data plane port is host-choosable, automatic and never silently replaced" \
+  bash -c "grep -q 'val dataPlanePort: Int? = null' $MAIN/embed/GromEmbed.kt && grep -q 'DataPlanePort.resolve' $MAIN/embed/GromEmbed.kt && grep -q 'const val AUTO_PORT: Int = ControlPort.AUTO_PORT' $MAIN/core/DataPlanePort.kt && grep -q 'val AUTO_RANGE' $MAIN/core/DataPlanePort.kt && grep -q 'const val PORT_CONFLICT' $MAIN/core/DataPlanePort.kt && grep -q 'EXTRA_DATA_PLANE_PORT' $MAIN/service/GromService.kt && grep -q 'fun applyDataPlanePort' $MAIN/ServerRuntime.kt && ! grep -q '^import android\.' $MAIN/core/DataPlanePort.kt"
+
+# 87. A plane that "is not running" has two different causes, and they need
+#     opposite advice (D113). A held port is fixed by choosing another port;
+#     telling the operator to restart sends them to a button that fails
+#     identically, which is the "a lamp may not lie" rule pointing the other way.
+#     The bind failure must be named from the engine's own recorded prefix and
+#     carry a platform token that is a class name, never a message.
+check "a held data plane port is named, and its advice is a port change" \
+  bash -c "grep -q 'const val DATA_PLANE_BIND_FAILED' $MAIN/doctor/DoctorRules.kt && grep -q 'BIND_FAILED_PREFIX' $MAIN/doctor/DoctorRules.kt && grep -q 'fun bindFailureDetail' $MAIN/doctor/DoctorRules.kt && grep -q 'val dataPlaneError: String? = null' $MAIN/doctor/DoctorFacts.kt && grep -q 'dataPlaneError = (superBlock' $MAIN/doctor/DoctorFacade.kt && grep -q 'DATA_PLANE_BIND_FAILED -> EmbedAction.CHANGE_DATA_PLANE_PORT' $MAIN/embed/EmbedHealth.kt && grep -q 'EmbedAction.CHANGE_DATA_PLANE_PORT' $MAIN/embed/EmbedSettings.kt && grep -q 'a held port outranks a plane that merely is not running' engine/src/test/java/app/grom/server/embed/EmbedHealthTest.kt && grep -q 'class DoctorRulesTest' engine/src/test/java/app/grom/server/doctor/DoctorRulesTest.kt"
+
+# 88. The boot recipe belongs to the host (D113). A library manifest may not add
+#     a component the host did not ask for, so the receiver is declared in the
+#     host and the opt-in lives in preferences; neither half may be inferred
+#     from the other, and the gate must build the documented recipe so it cannot
+#     drift into something that does not merge.
+check "the boot receiver is declared by the host and gated by an explicit opt-in" \
+  bash -c "! grep -q 'BOOT_COMPLETED' engine/src/main/AndroidManifest.xml && grep -q 'fun setStartOnBoot' $MAIN/embed/GromEmbed.kt && grep -q 'GromPrefs.setStartOnBoot' $MAIN/embed/GromEmbed.kt && grep -q 'class BootReceiver : BroadcastReceiver()' $MAIN/service/BootReceiver.kt && grep -q 'app.grom.server.service.BootReceiver' tools/check-embed && grep -q 'RECEIVE_BOOT_COMPLETED' tools/check-embed && grep -q 'app.grom.server.service.BootReceiver' docs/TWO-IN-ONE.md"
+
 echo
 TOTAL=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ]; then

@@ -179,6 +179,9 @@ class EmbedExampleTest {
             "PROCESS_STOPPED",
             "AGENT_CRASHING",
             "DATA_PLANE_NOT_RUNNING",
+            // D113: a held port is a sentence, not a code, and it must not read
+            // like the "stopped" line — the advice is a different port.
+            "DATA_PLANE_BIND_FAILED",
             "PROCESS_NO_RUNTIME",
             "EXIT_LOW_MEMORY"
         )
