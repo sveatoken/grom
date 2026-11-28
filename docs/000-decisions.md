@@ -2251,3 +2251,92 @@ address serves while the old one refuses), `DoctorRulesTest`,
 pinned by policy, and the decision it feeds is tested exhaustively. A rebind
 drops in-flight connections — that is the cost of a plane whose address moved,
 and it is strictly better than a plane that answers nothing.
+
+## D115 — the permissions a host asks for are part of the host's product
+
+A library manifest merges into every consumer, so `:engine` declared the server
+network's radios once and every host inherited them: `BLUETOOTH`,
+`BLUETOOTH_ADMIN`, `BLUETOOTH_SCAN`, `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`,
+`NEARBY_WIFI_DEVICES`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`,
+`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, plus two optional features. A
+project that wanted "a small server beside my app" — a wallet, a notes app, an
+AI client — therefore asked its users for Bluetooth, Nearby Wi-Fi and legacy
+location, and used none of them. The permission list is the first thing a person
+sees about an app; it has to describe what the app does. `TWO-IN-ONE.md` had
+already written the limitation down ("the module is one unit today … the optional
+`core`/`mesh` split, which is not built"), which is the honest form of a defect,
+not a fix.
+
+**1. The split is a build profile, because the difference is a manifest.** `:engine`
+gained a `profile` flavour dimension with two values. `core` is
+`src/main/AndroidManifest.xml` — the service, `INTERNET`, the foreground-service
+pair, `POST_NOTIFICATIONS`, `ACCESS_NETWORK_STATE` (the Doctor and D114's watcher
+read the transport) and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (the Doctor's
+one-tap button). `mesh` is that plus `src/mesh/AndroidManifest.xml` — the ten
+radio permissions and the two optional features, unchanged and still with their
+`maxSdkVersion` caps. The Kotlin sources are identical in both variants; only the
+merged manifest differs. A host selects one with
+`missingDimensionStrategy("profile", "core")`, and **there is deliberately no
+default**: a host that forgets gets a build error naming the dimension, which is
+better than silently shipping the larger list.
+
+**2. Discovery does not disappear in `core`, and saying so matters.** The LAN
+carrier — a signed UDP beacon and plain TCP — needs no permission at all, so a
+`core` host still finds, pairs with and calls servers on the same network. Only
+the two wireless radios are gone: Bluetooth LE/Classic and Wi-Fi Direct. That
+distinction is what the screen now states, instead of a headline that would read
+"mesh is unavailable" and send the operator looking for a switch that does not
+exist.
+
+**3. A third state, because there are two different owners.** Until now a radio
+had two states: ready, or missing a permission the operator could grant. A core
+build produced the second one forever — `checkSelfPermission` answers `DENIED`
+for a permission the manifest never declares — so the row said *"needs
+android.permission.BLUETOOTH_SCAN"* and offered a request Android refuses
+instantly. `MeshProfile` (pure Kotlin, no `android.*`) takes the permissions the
+*package* declares — `PackageManager.getPackageInfo(..., GET_PERMISSIONS)` — and
+answers `GRANTED` / `MISSING` / `NOT_IN_BUILD` per radio, plus a headline
+`core` / `mesh` / `partial` / `unknown`. `NOT_IN_BUILD` outranks everything else
+in the row: our own Bluetooth switch, the system radio and a dialog are all
+irrelevant to a radio that is not in the app. A partially stripped build (a host
+that removes one permission) is `partial`, and the per-radio rows stay
+authoritative — the headline is a summary, not the measurement.
+
+**4. Unreadable is `UNKNOWN`, not `CORE`.** The package query can fail. `null`
+then means "not measured": the mode is `unknown`, `notInBuild()` is empty, and
+every radio reports as it would in a full build. The alternative — collapsing a
+failed read into "no radios" — would hide a working radio behind a ROM quirk,
+which is the same mistake D80 forbids the Doctor from making.
+
+**5. One profile runs the tests.** The two variants have identical sources, so
+running the suite twice would double the longest gate step to prove nothing.
+Gates and CI run `:engine:testMeshDebugUnitTest`; the difference the profiles
+actually have — the merged manifest — is measured where it exists:
+`tools/check-embed` now builds a `core` host **and** merges a `mesh` host, then
+asserts the merged manifests: core has no Bluetooth, Nearby Wi-Fi or location
+permission and no radio feature; mesh still declares them; both keep what the
+server needs.
+
+*Deliberately not done:* a `GromEmbed` option for the profile (it is a manifest,
+not a runtime setting, and an option would suggest a build can change it);
+`tools:node="remove"` as the documented mechanism (it is ten lines a host must
+remember, and getting it wrong fails silently — one `missingDimensionStrategy`
+line fails loudly); disabling the unused variant's unit-test task (AGP 8.11
+deprecates both `VariantBuilder.enableUnitTest` and `unitTestEnabled`, and the
+task simply not being run by the gates is the simpler truth); splitting the
+runtime into core/mesh modules (no behavioural difference to justify it while the
+only difference is a manifest); and adding an onboarding screen, an AAR
+publication or a host-controlled notification — each is a separate decision, and
+none of them is needed to stop asking users for permissions the app does not use.
+
+*Enforced by:* `MeshProfileTest` (the whole matrix, including the `null`
+declaration), `MeshServiceTest` (the document carries `profile` and per-radio
+`notInBuild`, and a failed read is `unknown`), `tools/check-embed` (core APK +
+mesh manifest, merged-manifest assertions), `tools/test-policy` #92–#94,
+`docs/TWO-IN-ONE.md` §3.1.1, `docs/EMBEDDING.md` §1.1, `docs/MESH.md` §2.1.
+
+*The honest limit:* no physical phone has run either profile (B2). The radio
+adapters are thin and not JVM-tested — what is tested is the decision they feed,
+and the manifests they are merged from. A host that removes permissions by hand
+instead of choosing the profile is not covered by the gate; it is covered by
+`partial` at runtime, which names the radios that are gone.

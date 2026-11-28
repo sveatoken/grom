@@ -68,18 +68,47 @@ temporary root that is not Grom's; `examples/embedded` is the compiled caller.
 The full shipping guide, including the exact error each setting prevents, is
 `docs/TWO-IN-ONE.md` §3.1.
 
-The engine's manifest is merged automatically. It declares:
+### 1.1 Choose a profile: `core` or `mesh` (D115)
+
+`:engine` has two manifest profiles, and a host must pick one:
+
+```kotlin
+android {
+    defaultConfig {
+        missingDimensionStrategy("profile", "core")   // or "mesh"
+    }
+}
+```
+
+* **`core`** — the whole server (control plane, data plane, agent, AI, SSH, the
+  LAN mesh carrier) and **no** Bluetooth, Wi-Fi Direct or legacy location
+  permission. This is what a project that wants "a small server beside my app"
+  should pick: the install dialog then describes what the app actually does.
+* **`mesh`** — adds those radios (`MESH.md`), for a host or variant that should
+  also find and pair with other Grom servers over Bluetooth or Wi-Fi Direct.
+
+There is no default: forgetting to choose is a build error naming the dimension,
+not a silently larger permission list. `:app` chooses `mesh`; `examples/embedded`
+chooses `core`; `tools/check-embed` builds both and reads the merged manifests.
+
+`core` still discovers and pairs with servers on the same network — the LAN
+carrier is a signed UDP beacon and plain TCP, and needs no permission. The two
+absent radios report `MESH_NOT_IN_BUILD` per row instead of asking for a grant
+the app can never be given.
+
+The engine's manifest is merged automatically. In every profile it declares:
 
 * `INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`,
   `POST_NOTIFICATIONS`;
 * `ACCESS_NETWORK_STATE` and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (the Doctor);
-* the server-network permissions — Bluetooth (scan/advertise/connect, plus the
-  maxSdk 30 pair), `NEARBY_WIFI_DEVICES`, `ACCESS_WIFI_STATE`,
-  `CHANGE_WIFI_STATE` and `ACCESS_COARSE/FINE_LOCATION` (maxSdk 32). They are all
-  runtime permissions, so the manifest line grants nothing; the mesh asks only
-  when the operator turns discovery on. The full table is in
-  `docs/TWO-IN-ONE.md` §3.1;
 * `GromService` with `android:exported="false"` and **no** IPC permission.
+
+The `mesh` profile adds the server-network permissions — Bluetooth
+(scan/advertise/connect, plus the maxSdk 30 pair), `NEARBY_WIFI_DEVICES`,
+`ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` and `ACCESS_COARSE/FINE_LOCATION`
+(maxSdk 32) — and two optional hardware features. They are all runtime
+permissions, so the manifest line grants nothing; the mesh asks only when the
+operator turns discovery on. The full table is in `docs/TWO-IN-ONE.md` §3.1.
 
 That default is deliberate. An embedded server is private to the host. If a host
 wants to expose the Binder to another of *its own* apps, it must declare the

@@ -293,30 +293,74 @@ daemon that compiles this: `org.gradle.jvmargs=-Xmx1024m
 A metaspace failure looks like a Kotlin `InvocationTargetException`, not like an
 embedding error.
 
-The engine manifest merges automatically. It declares, in full (D82):
+The engine manifest merges automatically. Which permissions it carries depends on
+the profile you choose (D115) — see §3.1.1. The full table:
 
-| Group | Permissions |
-|---|---|
-| Service | `INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS` |
-| Diagnostics | `ACCESS_NETWORK_STATE`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` |
-| Server network (mesh) | `BLUETOOTH_SCAN` (`neverForLocation`), `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`, `NEARBY_WIFI_DEVICES` (`neverForLocation`), `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, plus `BLUETOOTH`/`BLUETOOTH_ADMIN` (maxSdk 30) and `ACCESS_COARSE/FINE_LOCATION` (maxSdk 32) for older devices |
-| Optional hardware | `android.hardware.bluetooth_le`, `android.hardware.wifi.direct` — both `required="false"` |
+| Group | Profile | Permissions |
+|---|---|---|
+| Service | core + mesh | `INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS` |
+| Diagnostics | core + mesh | `ACCESS_NETWORK_STATE`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` |
+| Server network (mesh) | **mesh only** | `BLUETOOTH_SCAN` (`neverForLocation`), `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`, `NEARBY_WIFI_DEVICES` (`neverForLocation`), `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, plus `BLUETOOTH`/`BLUETOOTH_ADMIN` (maxSdk 30) and `ACCESS_COARSE/FINE_LOCATION` (maxSdk 32) for older devices |
+| Optional hardware | **mesh only** | `android.hardware.bluetooth_le`, `android.hardware.wifi.direct` — both `required="false"` |
 
 and one **private** (`exported="false"`) `GromService`. You do not add an IPC
 permission — caller and service are the same UID — and you do not copy permission
 lines by hand.
-
-The Bluetooth and Wi-Fi Direct entries arrive with the server network even in a
-host that never calls it. They are all *runtime* permissions, so the manifest
-line grants nothing; the mesh asks when the operator turns discovery on. The
-module is one unit today, so a host that wants a smaller budget needs the
-optional `core`/`mesh` split, which is not built.
 
 If your app already declares permissions, check the merged manifest
 (`app/build/intermediates/merged_manifests/<variant>/AndroidManifest.xml`). The
 engine adds no storage, package-query or overlay permission; a host that adds
 `QUERY_ALL_PACKAGES` or `PACKAGE_USAGE_STATS` is making its own decision, not
 inheriting one from Grom (D82).
+
+### 3.1.1 The profile: `core` or `mesh` (D115)
+
+A library manifest merges into every consumer, so one file cannot be optional. The
+engine therefore has a `profile` flavour dimension, and the host picks one:
+
+```kotlin
+// app/build.gradle.kts
+android {
+    defaultConfig {
+        // Exactly one of these two lines — never both, never neither.
+        missingDimensionStrategy("profile", "core")   // a small server
+        // missingDimensionStrategy("profile", "mesh")  // the radios as well
+    }
+}
+```
+
+| | `core` | `mesh` |
+|---|---|---|
+| The server (control plane, data plane, agent, AI, SSH, mesh **LAN** carrier) | yes | yes |
+| Bluetooth LE / Classic, Wi-Fi Direct | **no** | yes |
+| Permissions added to your merged manifest | none | the 10 in the table above + 2 features |
+| Choose it when | the host wants a local server beside its own features | the phone should also find and pair with other Grom servers over Bluetooth/Wi-Fi Direct |
+
+There is no default, on purpose: a host that forgets to choose gets a build error
+naming the dimension, which is better than silently shipping the larger permission
+list. `:app` (the standalone server) chooses `mesh`; `examples/embedded` chooses
+`core`, and `tools/check-embed` builds **both**, then reads the merged manifests.
+
+**Discovery does not disappear in `core`.** The LAN carrier is a signed UDP beacon
+plus plain TCP, and it needs no permission at all, so a `core` host still finds and
+pairs with servers on the same network. What is missing is the two radios. The
+screen says exactly that, from `MeshProfile`:
+
+| Row | What the operator sees |
+|---|---|
+| Bluetooth Classic / LE, `core` build | *"not part of this app — built without Bluetooth/Wi-Fi Direct"* |
+| The Bluetooth switch, `core` build | hidden — it would flip a setting with no radio behind it |
+| Headline, `core` build | *"This app was built without the Bluetooth and Wi-Fi Direct radios. Discovery between phones on the same network still works."* |
+
+The distinction that matters is **absent** versus **refused**: a granted-permission
+row asks the operator, an absent row cannot be fixed by anyone but the developer,
+so the app must not offer a request Android answers with an immediate denial. That
+is `MESH_NOT_IN_BUILD` in the radio document — a different code from
+`MESH_PERMISSION_REQUIRED` on purpose.
+
+If you remove *part* of the radio surface (`tools:node="remove"` for one
+permission), the headline reads `partial` and the rows still say which radios are
+gone: the per-radio measurement, not the headline, is authoritative.
 
 ### 3.2 The Node runtime (the 38 MB)
 
@@ -596,7 +640,7 @@ rather than re-prompting on every launch.
 | Updates | The engine and the runtime ship with the host, so they update when the host updates. There is no separate Grom channel. |
 | Uninstall | Uninstalling the host removes the embedded server and its data. The standalone Grom, if installed, is unaffected. |
 | Size | +~38 MB APK with the runtime. Without it the engine, its dependencies and the agent script add **~5.6 MB** to a host APK (5,580,664 bytes on the debug host that `tools/check-embed` builds; debug builds are not shrunk, so a release host is at or below that). |
-| Permissions | The merged manifest is the union. Check it once; a permission your host adds is a capability the server process also holds. |
+| Permissions | Choose a profile (D115). `core` adds the service, the notification and the Doctor's permissions and **no** radio permission; `mesh` adds Bluetooth, Wi-Fi Direct and the legacy location caps. The merged manifest is the union with your own; a permission your host adds is a capability the server process also holds. |
 | Background | The same Doze/vendor-kill constraints as the standalone app. The host must expose the exemption and the boot opt-in. |
 
 ---
@@ -791,3 +835,6 @@ own control.
 | the guide's build file really builds, from a root that is not Grom's | `tools/check-embed` (a temp root, the three directories under `third_party/grom/`, a host APK with the agent asset and a private service), `tools/test-policy` #83 |
 | a host has a compiled caller, not just a document | `examples/embedded` (built and tested in `tools/run-gates` and CI), `tools/test-policy` #84 |
 | the engine does not pretend to fix its consumer's packaging | `tools/test-policy` #85 (a `packaging` block in `:engine` would be ignored, so the contract lives in the host) |
+| a host asks only for the permissions it uses (D115) | `tools/test-policy` #92, `tools/check-embed` (builds a `core` host, merges a `mesh` host, and asserts both merged manifests — no Bluetooth, Nearby Wi-Fi, location or radio feature in the core one) |
+| an absent radio is named, not offered as a permission request (D115) | `MeshProfileTest`, `MeshServiceTest`, `tools/test-policy` #93 |
+| the screen states an absent radio instead of asking for it (D115) | `MeshScreen.bluetoothAbsent()`, `tools/test-policy` #94 |

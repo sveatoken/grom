@@ -48,6 +48,28 @@ The policy is explicit ([`MeshTransport`](../engine/src/main/java/app/grom/serve
 BLE is never used to move data. A BLE-only sighting has no address and the screen
 says so — put both phones on the same Wi-Fi to pair, or type the address.
 
+### 2.1 A build may not have the radios at all (D115)
+
+The engine ships two manifest profiles. A host that embeds Grom as "a small
+server" takes `core`, which declares **no** Bluetooth, Wi-Fi Direct or legacy
+location permission (`TWO-IN-ONE.md` §3.1.1). Nothing about discovery breaks for
+phones on the same network: the LAN carrier needs no permission. What is gone is
+the two radios, and the screen says so rather than treating it as a missing grant:
+
+| Row | `core` build |
+|---|---|
+| Bluetooth Classic / LE, Wi-Fi Direct | *"not part of this app — built without Bluetooth/Wi-Fi Direct"* |
+| Bluetooth switch | hidden — it would control a radio that is not there |
+| Radios headline | *"This app was built without the Bluetooth and Wi-Fi Direct radios. Discovery between phones on the same network still works."* |
+
+The decision is [`MeshProfile`](../engine/src/main/java/app/grom/server/mesh/MeshProfile.kt)
+— pure Kotlin, no `android.*` — fed with the permissions the *package* declares
+(`PackageManager.getPackageInfo(..., GET_PERMISSIONS)`). Three outcomes per radio:
+`GRANTED`, `MISSING` (the operator can fix it in a dialog) and `NOT_IN_BUILD`
+(only the developer can, by choosing another profile). A failed package read is
+`UNKNOWN` and claims nothing, so a ROM that refuses the query can never hide a
+working radio.
+
 ## 3. Turning it on
 
 Discovery is **off** by default and never starts with the app.
@@ -175,6 +197,7 @@ different decisions.
 |---|---|---|
 | `MESH_DISABLED` | local | the server network is off |
 | `MESH_PERMISSION_REQUIRED` | radio | an Android permission is missing; the row names it |
+| `MESH_NOT_IN_BUILD` | radio | this app was built without the radio (a `core` profile, D115); no dialog can fix it |
 | `MESH_NO_ADDRESS` | caller | the record has no reachable endpoint (inbound-only, or BLE-only) |
 | `MESH_UNREACHABLE` | caller | the peer did not answer |
 | `MESH_UNAUTHORIZED` | caller | the peer does not accept this key (removed/revoked) |

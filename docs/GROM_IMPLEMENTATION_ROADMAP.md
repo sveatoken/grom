@@ -29,6 +29,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1Q — the embedding guide is executed, and builds in someone else's root** | **done** | the agent path is module-relative, the host-side `pickFirsts` contract is documented, `examples/embedded` is a compiled caller, and `tools/check-embed` builds a host APK from an unrelated root; D112 |
 | **1R — two embedded servers on one phone** | **done** | a choosable/automatic **data plane** port (`47003..47099`, remembered, never a fallback), a named bind failure with a port-change action instead of a useless restart, and the host-side boot recipe with its opt-in; D113 |
 | **1S — the data plane follows the network** | **done** | `BindFreshness` + `SuperBindPolicy.isStale` (only a specific address can go stale, `UNKNOWN` is not `STALE`), `NetworkWatcher` callback → `refreshDataPlane()` → `reload(forceRebind = true)` only when serving and measured stale, `stale` in the status, `DATA_PLANE_ADDRESS_STALE` with a restart advice; D114 |
+| **1T — the permissions a host actually asks for** | **done** | `profile` flavour dimension on `:engine` (`core` / `mesh`), the ten radio permissions and two features moved out of `src/main` into `src/mesh`, `MeshProfile` (`GRANTED` / `MISSING` / `NOT_IN_BUILD`), `MESH_NOT_IN_BUILD` per radio, `tools/check-embed` builds and merges both profiles; D115 |
 | **1B — core hardening** | **next** | `apps/AppManifest.kt`, `apps/PortAllocator.kt`, `apps/HealthGate.kt`, `apps/ReleaseStore.kt`, `proc/ChildProcess.kt`, `adapters/`, `auth/Scope.kt` — none exist yet |
 | **2 — Application Manager MVP** | **blocked by 1B** | `apps/ApplicationManager.kt`, `apps/AppSupervisor.kt`, the gateway, `/v1/apps` |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -36,7 +37,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.23.0` (versionCode 25). The fourteen gates in `tools/run-gates`
+Current version: `0.24.0` (versionCode 26). The fourteen gates in `tools/run-gates`
 are the baseline; every phase below adds tests, not gates that replace them.
 
 **The next concrete action** is T-01 (`apps/AppManifest.kt`), because every later
