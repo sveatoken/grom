@@ -567,6 +567,31 @@ check "a held data plane port is named, and its advice is a port change" \
 check "the boot receiver is declared by the host and gated by an explicit opt-in" \
   bash -c "! grep -q 'BOOT_COMPLETED' engine/src/main/AndroidManifest.xml && grep -q 'fun setStartOnBoot' $MAIN/embed/GromEmbed.kt && grep -q 'GromPrefs.setStartOnBoot' $MAIN/embed/GromEmbed.kt && grep -q 'class BootReceiver : BroadcastReceiver()' $MAIN/service/BootReceiver.kt && grep -q 'app.grom.server.service.BootReceiver' tools/check-embed && grep -q 'RECEIVE_BOOT_COMPLETED' tools/check-embed && grep -q 'app.grom.server.service.BootReceiver' docs/TWO-IN-ONE.md"
 
+# 89. Only a *specific* bound address can go stale (D114). A control plane on
+#     loopback and a data plane on the wildcard listen on whatever the device has
+#     now, so neither can be "unreachable because the address moved". The
+#     decision is pure Kotlin, and a failed enumeration is UNKNOWN — never STALE,
+#     because "I could not look" must not rebind a server that works.
+check "only a specific address can be stale, and not measured is never stale" \
+  bash -c "grep -q 'enum class BindFreshness' $MAIN/core/SuperBindPolicy.kt && grep -q 'fun isStale(bound: BindResolution, addresses: List<InetAddress>?)' $MAIN/core/SuperBindPolicy.kt && grep -q 'fun localAddressesOrNull' $MAIN/core/SuperBindPolicy.kt && grep -q 'if (address.isLoopbackAddress || address.isAnyLocalAddress) return BindFreshness.FRESH' $MAIN/core/SuperBindPolicy.kt && grep -q 'val current = addresses ?: return BindFreshness.UNKNOWN' $MAIN/core/SuperBindPolicy.kt && ! grep -q '^import android\.' $MAIN/core/SuperBindPolicy.kt && grep -q 'class SuperBindPolicyStaleTest\|fun aLanAddressThatLeftTheDeviceIsStale' engine/src/test/java/app/grom/server/core/SuperBindPolicyTest.kt && grep -q 'class DataPlaneRebindPolicyTest' engine/src/test/java/app/grom/server/core/DataPlaneRebindPolicyTest.kt"
+
+# 90. A network change rebuilds the data plane only when the address it is bound
+#     to is measured gone (D114). The callback is Android and untestable; the
+#     decision is pure and every combination is a JVM test. Two failure modes
+#     this forbids: binding a plane nobody asked for, and rebinding a healthy
+#     one because a capabilities update fired. There is no timer — a callback is
+#     a question, asked when Android has news.
+check "a network change rebinds only a serving plane on a vanished address" \
+  bash -c "grep -q 'fun refreshDataPlane()' $MAIN/ServerRuntime.kt && grep -q 'DataPlaneRebindPolicy.decide' $MAIN/ServerRuntime.kt && grep -q 'reload(forceRebind = true)' $MAIN/ServerRuntime.kt && grep -q 'reload(forceRebind = rebind)' $MAIN/ServerRuntime.kt && grep -q 'if (!forceRebind && server != null' $MAIN/superserver/SuperServerHost.kt && grep -q 'networkWatcher.start()' $MAIN/ServerRuntime.kt && grep -q 'networkWatcher.stop()' $MAIN/ServerRuntime.kt && grep -q 'registerDefaultNetworkCallback' $MAIN/service/NetworkWatcher.kt && ! grep -qE 'scheduleAtFixedRate|scheduleWithFixedDelay|Timer\(|postDelayed' $MAIN/service/NetworkWatcher.kt && grep -q '\"stale\" to staleFlag()' $MAIN/superserver/SuperServerHost.kt && grep -q 'class DataPlaneRebindIntegrationTest' engine/src/test/java/app/grom/server/superserver/DataPlaneRebindIntegrationTest.kt"
+
+# 91. A running data plane on an address that left the device is not green
+#     (D114). `running` was the whole measurement and it is not: the socket
+#     survives the network change. The row goes BAD with its own code, the fact
+#     crosses as a tri-state, and the advice is a restart — the port is fine, so
+#     a port picker here would be D113's mistake in reverse.
+check "a running plane on a vanished address is named, and its advice is a restart" \
+  bash -c "grep -q 'const val DATA_PLANE_ADDRESS_STALE' $MAIN/doctor/DoctorRules.kt && grep -q 'facts.dataPlaneStale == true' $MAIN/doctor/DoctorRules.kt && grep -q 'val dataPlaneStale: Boolean? = null' $MAIN/doctor/DoctorFacts.kt && grep -q 'dataPlaneStale = (superBlock' $MAIN/doctor/DoctorFacade.kt && grep -q 'const val DATA_PLANE_ADDRESS_STALE: String = DoctorRules.DATA_PLANE_ADDRESS_STALE' $MAIN/embed/EmbedHealth.kt && grep -q 'DATA_PLANE_ADDRESS_STALE,' $MAIN/embed/EmbedHealth.kt && ! grep -q 'DATA_PLANE_ADDRESS_STALE -> EmbedAction.CHANGE_DATA_PLANE_PORT' $MAIN/embed/EmbedHealth.kt && grep -q 'a running plane on an address that left the device is not green' engine/src/test/java/app/grom/server/doctor/DoctorRulesTest.kt && grep -q 'DATA_PLANE_ADDRESS_STALE' $APP_MAIN/ui/DoctorModel.kt && grep -q 'doctor_code_data_plane_address_stale' app/src/main/res/values/strings.xml && grep -q 'val superStale = superBlock' $APP_MAIN/ui/DashboardModel.kt && grep -q 'superStale -> Lamp.OFF' $APP_MAIN/ui/DashboardModel.kt && grep -q 'a running plane on an address the phone lost is red, not green' app/src/test/java/app/grom/server/ui/DashboardModelTest.kt && grep -q 'DATA_PLANE_ADDRESS_STALE' docs/DOCTOR.md && grep -q 'DATA_PLANE_ADDRESS_STALE' docs/TWO-IN-ONE.md"
+
 echo
 TOTAL=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ]; then
