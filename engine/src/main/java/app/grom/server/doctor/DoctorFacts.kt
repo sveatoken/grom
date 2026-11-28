@@ -69,6 +69,16 @@ data class DoctorFacts(
     val dataPlaneEnabled: Boolean? = null,
     /** Public data plane: measured listening right now. */
     val dataPlaneRunning: Boolean? = null,
+    /**
+     * The data plane's own last error, verbatim from the engine status (D113).
+     *
+     * It is the only place a *bind* failure is recorded: `enabled = true` with
+     * `running = false` says "not listening" but not why, and the two causes
+     * need opposite answers — a taken port needs a different port, a crash
+     * needs a restart. [DoctorRules] reads only the `BIND_FAILED` prefix and
+     * never any other text, so a vendor message cannot reach the screen.
+     */
+    val dataPlaneError: String? = null,
     /** At least one SSH target is saved. */
     val bridgeConfigured: Boolean? = null,
     /** At least one SSH tunnel is up right now. */

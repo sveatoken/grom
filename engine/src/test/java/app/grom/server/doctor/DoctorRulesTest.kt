@@ -214,6 +214,76 @@ class DoctorRulesTest {
     }
 
     @Test
+    fun `a refused bind is named as a held port, not as a stopped plane`() {
+        // D113. Enabled, not listening, and the engine recorded why: the port is
+        // held. The operator must choose another port, so this is its own code —
+        // "restart" would fail in exactly the same way.
+        val refused = DoctorRules.evaluate(
+            healthy().copy(
+                dataPlaneEnabled = true,
+                dataPlaneRunning = false,
+                dataPlaneError = "BIND_FAILED: BindException"
+            )
+        )
+        val check = check(refused, DoctorRules.CHECK_DATA_PLANE)
+        assertEquals(DoctorLevel.BAD, check.level)
+        assertEquals(DoctorRules.DATA_PLANE_BIND_FAILED, check.code)
+        assertEquals("BindException", check.detail)
+
+        // The same facts without that error stay the generic code: a plane that
+        // stopped is restarted, and inventing a port conflict there would send
+        // the operator to a port picker for a problem that is not a port.
+        val stopped = DoctorRules.evaluate(
+            healthy().copy(dataPlaneEnabled = true, dataPlaneRunning = false)
+        )
+        assertEquals("DATA_PLANE_NOT_RUNNING", check(stopped, DoctorRules.CHECK_DATA_PLANE).code)
+        assertNull(check(stopped, DoctorRules.CHECK_DATA_PLANE).detail)
+    }
+
+    @Test
+    fun `any other configuration error is not a bind failure`() {
+        // The prefix is the whole contract. A refused policy is the screen's
+        // code, and turning it into "the port is taken" would be a wrong answer
+        // with a right-looking button.
+        val policy = DoctorRules.evaluate(
+            healthy().copy(
+                dataPlaneEnabled = true,
+                dataPlaneRunning = false,
+                dataPlaneError = "CREDENTIAL_REQUIRED: a non-loopback bind requires a password"
+            )
+        )
+        assertEquals(
+            "DATA_PLANE_NOT_RUNNING",
+            check(policy, DoctorRules.CHECK_DATA_PLANE).code
+        )
+        assertNull(DoctorRules.bindFailureDetail("CREDENTIAL_REQUIRED: whatever"))
+        assertNull(DoctorRules.bindFailureDetail(null))
+        assertNull(DoctorRules.bindFailureDetail(""))
+    }
+
+    @Test
+    fun `the platform token of a bind failure is a class name, never a message`() {
+        assertEquals(
+            "BindException",
+            DoctorRules.bindFailureDetail("BIND_FAILED: BindException")
+        )
+        // A path, an address or a vendor sentence cannot survive the filter.
+        assertEquals(
+            "BindException",
+            DoctorRules.bindFailureDetail("  BIND_FAILED:  BindException  ")
+        )
+        assertEquals(
+            "AddressAlreadyInUseException",
+            DoctorRules.bindFailureDetail("BIND_FAILED: AddressAlreadyInUseException: /data/x 47002")
+        )
+        assertTrue(DoctorRules.bindFailureDetail("BIND_FAILED:") == null)
+        assertEquals(
+            DoctorRules.MAX_DETAIL_CHARS,
+            DoctorRules.bindFailureDetail("BIND_FAILED: " + "A".repeat(200))!!.length
+        )
+    }
+
+    @Test
     fun `a saved tunnel is not a connected tunnel`() {
         val saved = DoctorRules.evaluate(
             healthy().copy(bridgeConfigured = true, bridgeConnected = false)

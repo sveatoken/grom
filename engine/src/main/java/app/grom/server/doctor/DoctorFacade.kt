@@ -47,6 +47,11 @@ object DoctorFacade {
                 ?: probe.dataPlaneEnabled,
             dataPlaneRunning = (superBlock?.get("running") as? Boolean)
                 ?: probe.dataPlaneRunning,
+            // D113. `error` is the engine's own `lastError`: a bind refusal is
+            // the one entry in it that a *port* choice can fix, and it is
+            // carried verbatim so the rule reads the prefix, not a sentence.
+            dataPlaneError = (superBlock?.get("error") as? String)
+                ?: probe.dataPlaneError,
             bridgeConfigured = (bridgeBlock?.get("configured") as? Boolean)
                 ?: probe.bridgeConfigured,
             bridgeConnected = (bridgeBlock?.get("connected") as? Boolean)

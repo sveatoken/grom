@@ -33,6 +33,8 @@ class EmbedHealthTest {
 
     private fun ok(id: String) = DoctorCheck(id, DoctorLevel.OK)
     private fun bad(id: String, code: String) = DoctorCheck(id, DoctorLevel.BAD, code)
+    private fun bad(id: String, code: String, detail: String) =
+        DoctorCheck(id, DoctorLevel.BAD, code, detail)
     private fun unknown(id: String, code: String) = DoctorCheck(id, DoctorLevel.UNKNOWN, code)
     private fun notice(id: String, code: String) = DoctorCheck(id, DoctorLevel.NOTICE, code)
 
@@ -220,6 +222,61 @@ class EmbedHealthTest {
         )
 
         assertEquals(EmbedHealth.MAX_ADVICE, health.advice.size)
+    }
+
+    @Test
+    fun `a held data plane port is advice to change the port, not to restart`() {
+        // D113. The distinction that matters: restarting a server whose port is
+        // taken fails identically, so offering RESTART_SERVER here is a button
+        // that cannot work. The platform token travels with the advice so the
+        // host can show it without inventing the cause.
+        val health = EmbedHealth.of(
+            report(
+                ok(DoctorRules.CHECK_PROCESS),
+                bad(
+                    DoctorRules.CHECK_DATA_PLANE,
+                    EmbedHealth.DATA_PLANE_BIND_FAILED,
+                    "BindException"
+                )
+            )
+        )
+
+        assertEquals(EmbedState.ATTENTION, health.state)
+        val advice = health.advice.single()
+        assertEquals(EmbedHealth.DATA_PLANE_BIND_FAILED, advice.code)
+        assertEquals(EmbedAction.CHANGE_DATA_PLANE_PORT, advice.action)
+        assertEquals("BindException", advice.detail)
+    }
+
+    @Test
+    fun `a data plane that merely stopped is still restarted`() {
+        // The other half of the branch: without a named bind failure the old
+        // advice stands, because that server really can be restarted.
+        val health = EmbedHealth.of(
+            report(
+                ok(DoctorRules.CHECK_PROCESS),
+                bad(DoctorRules.CHECK_DATA_PLANE, "DATA_PLANE_NOT_RUNNING")
+            )
+        )
+
+        assertEquals(EmbedAction.RESTART_SERVER, health.advice.single().action)
+        assertEquals("", health.advice.single().detail)
+    }
+
+    @Test
+    fun `a held port outranks a plane that merely is not running`() {
+        val health = EmbedHealth.of(
+            report(
+                ok(DoctorRules.CHECK_PROCESS),
+                bad(DoctorRules.CHECK_DATA_PLANE, "DATA_PLANE_NOT_RUNNING"),
+                bad(DoctorRules.CHECK_STORAGE, EmbedHealth.DATA_PLANE_BIND_FAILED)
+            )
+        )
+
+        // The actionable code is offered first even when the Doctor listed the
+        // generic one earlier.
+        assertEquals(EmbedHealth.DATA_PLANE_BIND_FAILED, health.advice.first().code)
+        assertEquals(EmbedAction.CHANGE_DATA_PLANE_PORT, health.advice.first().action)
     }
 
     @Test

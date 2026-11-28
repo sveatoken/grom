@@ -28,6 +28,7 @@ class DoctorFacadeTest {
         crashes: Int = 0,
         enabled: Boolean = true,
         running: Boolean = true,
+        error: String? = null,
         bridgeConfigured: Boolean = true,
         tunnels: List<Map<String, Any?>> = listOf(mapOf("state" to "connected"))
     ): Map<String, Any?> = mapOf(
@@ -37,6 +38,7 @@ class DoctorFacadeTest {
         "super" to mapOf(
             "enabled" to enabled,
             "running" to running,
+            "error" to error,
             "bridge" to mapOf(
                 "configured" to bridgeConfigured,
                 "connected" to tunnels.any { it["state"] == "connected" },
@@ -92,6 +94,31 @@ class DoctorFacadeTest {
         val check = report.checks.first { it.id == DoctorRules.CHECK_DATA_PLANE }
         assertEquals(DoctorLevel.BAD, check.level)
         assertEquals("DATA_PLANE_NOT_RUNNING", check.code)
+    }
+
+    @Test
+    fun `the engine's bind error reaches the rule and names the platform token`() {
+        // D113. `super.error` is the only place a bind refusal is recorded, and
+        // the merge must carry it verbatim: the rule reads the prefix, so
+        // stripping or rewording it here would lose the diagnosis.
+        val report = DoctorFacade.measure(
+            probe,
+            statusDocument(enabled = true, running = false, error = "BIND_FAILED: BindException")
+        )
+        assertEquals("BIND_FAILED: BindException", report.facts.dataPlaneError)
+        val check = report.checks.first { it.id == DoctorRules.CHECK_DATA_PLANE }
+        assertEquals(DoctorRules.DATA_PLANE_BIND_FAILED, check.code)
+        assertEquals("BindException", check.detail)
+    }
+
+    @Test
+    fun `no engine error leaves the plane's ordinary fault`() {
+        val report = DoctorFacade.measure(probe, statusDocument(enabled = true, running = false))
+        assertNull(report.facts.dataPlaneError)
+        assertEquals(
+            "DATA_PLANE_NOT_RUNNING",
+            report.checks.first { it.id == DoctorRules.CHECK_DATA_PLANE }.code
+        )
     }
 
     @Test

@@ -158,6 +158,7 @@ object DoctorModel {
         "AGENT_RESTARTED" -> R.string.doctor_code_agent_restarted
         "AGENT_NOT_MEASURED" -> R.string.doctor_code_agent_unknown
         "DATA_PLANE_NOT_RUNNING" -> R.string.doctor_code_data_plane_stopped
+        "DATA_PLANE_BIND_FAILED" -> R.string.doctor_code_data_plane_port_taken
         "DATA_PLANE_OFF" -> R.string.doctor_code_data_plane_off
         "DATA_PLANE_NOT_MEASURED" -> R.string.doctor_code_data_plane_unknown
         "BRIDGE_NOT_CONNECTED" -> R.string.doctor_code_bridge_down

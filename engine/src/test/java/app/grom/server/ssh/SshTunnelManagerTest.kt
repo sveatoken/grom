@@ -459,7 +459,10 @@ class SshTunnelManagerTest {
                 store = store,
                 audit = { _, _ -> },
                 logger = { _ -> },
-                localTarget = { lan!!.hostAddress to lanEcho.localPort }
+                // A LAN address always has a literal; `hostAddress` is nullable
+                // in the JDK's signature only. `checkNotNull` keeps that a
+                // measurement instead of an empty host that fails obscurely.
+                localTarget = { checkNotNull(lan!!.hostAddress) to lanEcho.localPort }
             )
             val probe = manager.connect(saved.id, null) as SshTunnelManager.Result.HostKeyUnverified
             val result = manager.connect(saved.id, probe.fingerprint)

@@ -13,7 +13,18 @@ data class DoctorCheck(
     val id: String,
     val level: DoctorLevel,
     /** Stable qualifier such as `EXIT_LOW_MEMORY`; null when the level says it all. */
-    val code: String? = null
+    val code: String? = null,
+    /**
+     * An optional platform token behind [code], such as the exception class of
+     * a refused bind (D113).
+     *
+     * It is a *class name*, never a message: [DoctorRules.sanitiseDetail] keeps
+     * only `[A-Za-z0-9_.$]` and caps the length, so an exception's text — which
+     * can contain a path or an address — cannot reach a screen. A code without
+     * a detail stays a complete sentence; the detail only names what the
+     * platform said.
+     */
+    val detail: String? = null
 )
 
 /** The four outcomes a check can have. Only [OK] and [BAD] are measurements. */
@@ -103,6 +114,22 @@ object DoctorRules {
     /** Crashes in one run that mean "this is a pattern, not bad luck". */
     const val CRASH_WARN: Int = 1
     const val CRASH_BAD: Int = 3
+
+    /**
+     * The data plane is enabled but its bind was refused (D113).
+     *
+     * The port is held — by an installed Grom, by another embedding host, by
+     * anything else on the device — and no restart can change that. It is a
+     * separate code from `DATA_PLANE_NOT_RUNNING` precisely because the two
+     * need opposite advice.
+     */
+    const val DATA_PLANE_BIND_FAILED: String = "DATA_PLANE_BIND_FAILED"
+
+    /** The engine's recorded prefix for a refused bind (`BIND_FAILED: <class>`). */
+    const val BIND_FAILED_PREFIX: String = "BIND_FAILED"
+
+    /** How much of a platform token is worth carrying; a class name is short. */
+    const val MAX_DETAIL_CHARS: Int = 40
 
     /** `ApplicationExitInfo` reasons that are a clean end of the process. */
     val CLEAN_EXIT_REASONS: Set<String> = setOf(
@@ -277,10 +304,52 @@ object DoctorRules {
         // Running is a measurement; enabled is configuration and cannot be green.
         if (running == true) return DoctorCheck(CHECK_DATA_PLANE, DoctorLevel.OK)
         return if (enabled == true) {
-            DoctorCheck(CHECK_DATA_PLANE, DoctorLevel.BAD, "DATA_PLANE_NOT_RUNNING")
+            // D113: "enabled but not listening" has two answers, and they need
+            // opposite actions. A refused bind means the port is held — the
+            // operator must choose another one; anything else means the plane
+            // stopped, where a restart is the right advice. Reporting the first
+            // as the second sends the operator to restart a server that will
+            // fail identically, which is a green-lamp lie in reverse.
+            val detail = bindFailureDetail(facts.dataPlaneError)
+            if (detail != null) {
+                DoctorCheck(CHECK_DATA_PLANE, DoctorLevel.BAD, DATA_PLANE_BIND_FAILED, detail)
+            } else {
+                DoctorCheck(CHECK_DATA_PLANE, DoctorLevel.BAD, "DATA_PLANE_NOT_RUNNING")
+            }
         } else {
             DoctorCheck(CHECK_DATA_PLANE, DoctorLevel.NOTICE, "DATA_PLANE_OFF")
         }
+    }
+
+    /**
+     * The platform token of a refused data plane bind, or `null` when the error
+     * is not a bind failure (D113).
+     *
+     * The engine records `BIND_FAILED: <ExceptionClass>` in `super.error`; the
+     * prefix is the whole contract, so a configuration refused for a policy
+     * reason (`CREDENTIAL_REQUIRED`, `PUBLIC_NOT_ACKNOWLEDGED`) can never be
+     * mistaken for a held port.
+     */
+    fun bindFailureDetail(error: String?): String? {
+        val text = error?.trim().orEmpty()
+        if (!text.startsWith(BIND_FAILED_PREFIX)) return null
+        val detail = text.substring(BIND_FAILED_PREFIX.length).trimStart(':', ' ', '\t')
+        return sanitiseDetail(detail)
+    }
+
+    /**
+     * Keeps the platform token a screen may show: a class name, nothing else.
+     *
+     * It stops at the first character that is not part of a class name rather
+     * than filtering the rest in: an exception message can carry a path or an
+     * address after the class name, and dropping the separators would splice
+     * those fragments into a token that looks like a class but is not.
+     */
+    fun sanitiseDetail(value: String?): String? {
+        val cleaned = value.orEmpty()
+            .takeWhile { it.isLetterOrDigit() || it == '_' || it == '.' || it == '$' }
+            .take(MAX_DETAIL_CHARS)
+        return cleaned.ifEmpty { null }
     }
 
     private fun bridge(facts: DoctorFacts): DoctorCheck {

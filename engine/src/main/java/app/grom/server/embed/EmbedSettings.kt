@@ -36,6 +36,10 @@ object EmbedSettings {
 
         EmbedAction.OPEN_APP_SETTINGS -> Settings.ACTION_APPLICATION_DETAILS_SETTINGS
 
+        // A held data plane port has no platform page: choosing a port is the
+        // host's own control, so the host draws it (D113).
+        EmbedAction.CHANGE_DATA_PLANE_PORT,
+
         EmbedAction.NONE,
         EmbedAction.GRANT_CONSENT,
         EmbedAction.RESTART_SERVER,

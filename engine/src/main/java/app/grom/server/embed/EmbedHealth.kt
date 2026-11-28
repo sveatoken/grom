@@ -84,6 +84,16 @@ data class EmbedHealth(
         const val START_REFUSED: String = "START_REFUSED"
 
         /**
+         * The data plane is enabled but its port is held, so it never bound (D113).
+         *
+         * The action is [EmbedAction.CHANGE_DATA_PLANE_PORT], never a restart:
+         * restarting a server whose port is taken fails identically, and a host
+         * that offers only "restart" here is telling the operator to try a
+         * button that cannot work.
+         */
+        const val DATA_PLANE_BIND_FAILED: String = DoctorRules.DATA_PLANE_BIND_FAILED
+
+        /**
          * The projection of a Doctor report.
          *
          * The state and headline come from the `process` check first, because
@@ -164,7 +174,12 @@ data class EmbedHealth(
             val bad = report.checks.filter { it.level == DoctorLevel.BAD }
             if (bad.isEmpty()) return emptyList()
             val byCode = bad.mapNotNull { check ->
-                check.code?.let { code -> EmbedAdvice(code, actionFor(code)) }
+                check.code?.let { code ->
+                    // D113: the platform token travels with the code, so a host
+                    // can show "the port is held (BindException)" without
+                    // parsing anything and without inventing the cause.
+                    EmbedAdvice(code, actionFor(code), check.detail.orEmpty())
+                }
             }
             val ranked = byCode.sortedBy { advice ->
                 val index = PRIORITY.indexOf(advice.code)
@@ -194,6 +209,10 @@ data class EmbedHealth(
             "NOTIFICATIONS_OFF" -> EmbedAction.OPEN_NOTIFICATION_SETTINGS
 
             "BACKGROUND_RESTRICTED", "STORAGE_LOW" -> EmbedAction.OPEN_APP_SETTINGS
+
+            // A held port is fixed by choosing another one; restarting would
+            // fail in exactly the same way (D113).
+            DATA_PLANE_BIND_FAILED -> EmbedAction.CHANGE_DATA_PLANE_PORT
 
             "PROCESS_QUARANTINED",
             "PROCESS_STOPPED",
@@ -231,6 +250,9 @@ data class EmbedHealth(
             "PROCESS_STOPPED_UNCLEAN",
             "PROCESS_STOPPED",
             "AGENT_CRASHING",
+            // More actionable than "not running": the operator clears it by
+            // choosing another port, so it is offered first (D113).
+            DATA_PLANE_BIND_FAILED,
             "DATA_PLANE_NOT_RUNNING",
             "EXIT_LOW_MEMORY",
             "EXIT_SIGNALED",
@@ -285,8 +307,29 @@ enum class EmbedAction {
     RESTART_SERVER,
 
     /** Try the same call again — a port may have been freed, or the app is foreground now. */
-    RETRY
+    RETRY,
+
+    /**
+     * Offer the data plane another port (D113).
+     *
+     * The host has no platform screen for this one: it is its own control. It
+     * should call `GromEmbed.setDataPlanePort` (or pass
+     * `Options.dataPlanePort = GromEmbed.AUTO_PORT`) and then `start` again,
+     * which the engine delivers to the running service.
+     */
+    CHANGE_DATA_PLANE_PORT
 }
 
-/** A stable code and the action that addresses it. */
-data class EmbedAdvice(val code: String, val action: EmbedAction)
+/**
+ * A stable code, the action that addresses it, and — when the platform named
+ * one — the token behind it (D113).
+ *
+ * [detail] is a class name such as `BindException`, never a message: the Doctor
+ * sanitises it, so it is safe to show but never the whole sentence. It is empty
+ * for a code that has no platform token.
+ */
+data class EmbedAdvice(
+    val code: String,
+    val action: EmbedAction,
+    val detail: String = ""
+)

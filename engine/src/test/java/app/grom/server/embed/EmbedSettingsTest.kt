@@ -57,6 +57,10 @@ class EmbedSettingsTest {
         assertNull(EmbedSettings.actionFor(EmbedAction.GRANT_CONSENT))
         assertNull(EmbedSettings.actionFor(EmbedAction.RESTART_SERVER))
         assertNull(EmbedSettings.actionFor(EmbedAction.RETRY))
+        // D113: choosing a data plane port is the host's own control — there is
+        // no Android page for it, and sending the operator to an unrelated one
+        // would be worse than offering nothing.
+        assertNull(EmbedSettings.actionFor(EmbedAction.CHANGE_DATA_PLANE_PORT))
     }
 
     @Test
@@ -64,7 +68,7 @@ class EmbedSettingsTest {
         // A new EmbedAction must be added deliberately: falling through to "no
         // screen" for a settings action would hide a button the advice promised,
         // and a new one would reach a host that does not know it.
-        assertEquals(7, EmbedAction.entries.size)
+        assertEquals(8, EmbedAction.entries.size)
         assertEquals(
             setOf(
                 EmbedAction.OPEN_BATTERY_SETTINGS,
