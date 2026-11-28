@@ -282,6 +282,17 @@ public data plane off 47002, which a standalone Grom also holds.
 `EmbedAdvice.detail`, and the advice is to choose another port — restarting a
 server whose port is taken fails identically. Rules in `docs/TWO-IN-ONE.md` §3.3.
 
+### The data plane follows the network (D114)
+
+A `LAN` bind is a *specific* address, and the socket keeps it after the phone
+changes network — so the plane can be `running: true` on an address the device no
+longer has. The engine measures that itself (`stale` in the status, `null` when
+the interfaces could not be read), rebinds on its own when the bound address is
+measured gone, and names the remaining case in `health` as
+`DATA_PLANE_ADDRESS_STALE` with the advice `RESTART_SERVER` — the opposite of a
+held port, where a restart cannot help and another port can. A host needs no code
+for this; only the two advice branches in `docs/TWO-IN-ONE.md` §3.3.
+
 ### Choosing the control port (D85)
 
 `GromEmbed.Options.controlPort` (or `GromEmbed.setControlPort`) moves the

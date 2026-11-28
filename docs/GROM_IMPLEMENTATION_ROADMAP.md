@@ -28,6 +28,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1P — the tunnel carries only what is bound, and says what the server accepts** | **done** | the forward reaches the endpoint the data plane is bound to, LAN included (D111), and an auth failure names the methods the server offered (D110); `docs/SSH-BRIDGE.md` §7a |
 | **1Q — the embedding guide is executed, and builds in someone else's root** | **done** | the agent path is module-relative, the host-side `pickFirsts` contract is documented, `examples/embedded` is a compiled caller, and `tools/check-embed` builds a host APK from an unrelated root; D112 |
 | **1R — two embedded servers on one phone** | **done** | a choosable/automatic **data plane** port (`47003..47099`, remembered, never a fallback), a named bind failure with a port-change action instead of a useless restart, and the host-side boot recipe with its opt-in; D113 |
+| **1S — the data plane follows the network** | **done** | `BindFreshness` + `SuperBindPolicy.isStale` (only a specific address can go stale, `UNKNOWN` is not `STALE`), `NetworkWatcher` callback → `refreshDataPlane()` → `reload(forceRebind = true)` only when serving and measured stale, `stale` in the status, `DATA_PLANE_ADDRESS_STALE` with a restart advice; D114 |
 | **1B — core hardening** | **next** | `apps/AppManifest.kt`, `apps/PortAllocator.kt`, `apps/HealthGate.kt`, `apps/ReleaseStore.kt`, `proc/ChildProcess.kt`, `adapters/`, `auth/Scope.kt` — none exist yet |
 | **2 — Application Manager MVP** | **blocked by 1B** | `apps/ApplicationManager.kt`, `apps/AppSupervisor.kt`, the gateway, `/v1/apps` |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -35,7 +36,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.22.0` (versionCode 24). The fourteen gates in `tools/run-gates`
+Current version: `0.23.0` (versionCode 25). The fourteen gates in `tools/run-gates`
 are the baseline; every phase below adds tests, not gates that replace them.
 
 **The next concrete action** is T-01 (`apps/AppManifest.kt`), because every later
@@ -838,6 +839,49 @@ Not closed: a phone that changes network while the tunnel is up keeps a forward
 registered to the old address and must reconnect; and the list cannot separate a
 wrong password from a PAM policy that refuses the user — with
 `keyboard-interactive` offered, the answer stays `SSH_AUTH_FAILED` (D110).
+
+### Phase 1S — the data plane follows the network — **done**
+
+The plane binds the address `SuperBindPolicy.resolve` picks **at start**, and a
+`LAN` bind is a specific `192.168.x.y`. A phone leaves that network constantly,
+and the socket survives: the plane answered `running: true` on an address the
+device no longer had, the beacon advertised it, the SSH tunnel's forward named
+an endpoint nothing served (D111 pins a forward to one endpoint), and the Doctor
+said `OK`
+because `running` was the whole measurement. The fourth instance of "a lamp that
+cannot be true", and the first one where the lamp was green.
+
+- **`BindFreshness` (`FRESH` / `STALE` / `UNKNOWN`) and
+  `SuperBindPolicy.isStale(bound, addresses)`.** No `BindMode` parameter: the
+  resolution already says which kind of address it is, and only a *specific*
+  address can go stale — loopback is always assigned, the wildcard follows the
+  interfaces. `addresses` is nullable, so a failed enumeration is `UNKNOWN`, never
+  `STALE` (D114).
+- **A callback, not a timer.** `NetworkWatcher` registers the default-network
+  callback for the lifetime of the service and asks `refreshDataPlane()`. The
+  decision is `DataPlaneRebindPolicy.decide(serving, freshness)`: `REBIND` in
+  exactly one combination, so a capabilities update cannot tear down a working
+  plane and a stopped plane is never bound.
+- **A forced reload.** The document did not change, so the ordinary reference-only
+  shortcut of `reload()` would have kept the dead address. `reload(forceRebind)`
+  is the difference between *reference edit* and *rebind*.
+- **The status and the Doctor say it.** `stale: true | false | null` in the
+  status and in the connect document; `DATA_PLANE_ADDRESS_STALE` at `BAD` with
+  `RESTART_SERVER` — the mirror of D113, where the port was the fault and a
+  restart could not help.
+
+Tests: `SuperBindPolicyTest` (the matrix, both null cases),
+`DataPlaneRebindPolicyTest` (every combination), `DataPlaneRebindIntegrationTest`
+(a real socket: the port is released, the new address serves, the old one
+refuses), `DoctorRulesTest`, `DoctorFacadeTest`, `EmbedHealthTest`.
+
+Gate: `tools/run-gates` **14/14**, policy **91/91** (#89–#91), lint 0/0.
+
+Not closed: the callback is Android and untestable in this repository, so it is
+pinned by policy while the decision it feeds is tested exhaustively. A rebind
+drops in-flight connections — the cost of an address that moved, and cheaper than
+a plane that answers nobody. A phone in Doze may not deliver the callback at all,
+which is why the row is measured on every status read as well.
 
 ### Phase 1Q — the embedding guide is executed, and builds in someone else's root — **done**
 

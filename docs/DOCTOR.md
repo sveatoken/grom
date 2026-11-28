@@ -47,9 +47,26 @@ Two consequences that are enforced by tests rather than by good intentions:
 | **App standby bucket** | exempt, active or working set | rare, restricted or never |
 | **Notifications** | the running notification is visible | hidden — a foreground service nobody can see is easier to kill |
 | **Agent stability** | no crashes this run | one crash is a notice, three is a fault |
-| **Public API** | measured listening | switched on but not listening |
+| **Public API** | measured listening, on an address this device still has | switched on but not listening, or listening on an address the phone no longer has (`DATA_PLANE_ADDRESS_STALE`, D114) |
 | **SSH bridge** | at least one tunnel is up | a server is saved and none is up |
 | **Free space** | 500 MB or more | below 500 MB — the runtime has nowhere to grow |
+
+### The two data-plane faults, and why they are separate codes
+
+Both are the same row, and they are mutually exclusive — one plane cannot be
+both bound and not bound — but they need **opposite** answers, which is the only
+reason they are two codes:
+
+| code | what was measured | what to do |
+|---|---|---|
+| `DATA_PLANE_BIND_FAILED` (D113) | enabled, **not** listening; a port is held | choose **another port** — a restart fails identically |
+| `DATA_PLANE_ADDRESS_STALE` (D114) | **listening**, on an address the device no longer has | **restart** — the port is fine and the restart re-resolves the address |
+
+`DATA_PLANE_ADDRESS_STALE` is the newest way a plane can lie: the socket survives
+a network change, so `running: true` is a true statement about a listener
+**nothing can reach**. The rule reads the engine's own `stale` measurement, which
+is a tri-state: `null` means the interfaces could not be read, and an unmeasured
+address keeps the ordinary green row rather than painting a healthy server red.
 
 ### Right now (these have no lamps, on purpose)
 

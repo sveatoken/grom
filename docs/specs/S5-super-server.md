@@ -558,3 +558,24 @@ filter: an unshared service MUST NOT appear in that peer's service listing and
 MUST be refused with `403 SERVICE_NOT_SHARED`. An empty list MUST mean "every
 operation the peer's scopes already allow", preserving pre-D101 behaviour. The
 list MUST be validated when written and read live on every request.
+
+### S5-R065 — the data plane follows the network (D114)
+
+A listener bound to a **specific** address (the `LAN` mode) MUST report whether
+that address still exists on the device. The status document's data plane block
+MUST carry `stale` as `true` (bound address gone), `false` (still assigned) or
+`null` (not measured — nothing bound, or the interfaces could not be read), and
+`null` MUST NOT be reported as `false`.
+
+`LOOPBACK` and `PUBLIC` binds MUST never be reported stale: loopback is always
+assigned while the stack exists, and the wildcard follows the interfaces.
+
+The plane MUST be rebound when, and only when, it is serving **and** the bound
+address is measured stale. An unreadable interface enumeration MUST NOT trigger
+a rebind, and a stopped or disabled plane MUST NOT be bound. A stale address MUST
+produce `DATA_PLANE_ADDRESS_STALE` at `BAD` in the Doctor, with the advice
+`RESTART_SERVER` — the port is not the fault, so a port change MUST NOT be
+offered for it.
+
+The re-check MUST be driven by a network callback registered for the lifetime of
+the service, and MUST NOT be a timer.

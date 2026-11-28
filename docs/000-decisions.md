@@ -2165,3 +2165,89 @@ detail, the priority), `EmbedSettingsTest` (no platform screen for the new
 action), `examples/embedded` (a compiled caller of both new ports),
 `tools/check-embed` (the boot recipe merges), `tools/test-policy` #86–#88,
 `docs/TWO-IN-ONE.md` §2.2, §3.3, §3.4.1, §9.
+
+## D114 — the data plane follows the network: a stale address is measured, named, and rebound
+
+The plane is bound to an address that `SuperBindPolicy.resolve` chose **at
+start**, and a `LAN` bind is a *specific* address (`192.168.x.y`). A phone leaves
+that network constantly — Wi-Fi to cellular, a new DHCP lease, a hotspot or a VPN
+switched on and off. The socket survives the change: nothing in Android tells a
+bound `ServerSocket` that its address is gone. The result was a plane that
+answered `running: true` with an address the device no longer had, so
+
+* the LAN beacon advertised an unreachable endpoint,
+* the SSH tunnel's forward named an endpoint nothing served (D111 pins a forward
+  to exactly one endpoint, and the plane no longer listened on the one it had
+  when the tunnel opened),
+* the mesh roster kept the endpoint until a new sighting replaced it,
+
+and the Doctor said **`OK`**, because `running` was the whole measurement. This
+is the fourth instance of the same failure the last three releases fixed — D98 (a
+runtime flag that could not work), D112 (a build that could not work in a host),
+D113 (a port that could not bind) — and the first one where the lamp is green
+while the server is unreachable.
+
+**1. `BindFreshness` — the decision is pure, and "not measured" is not "gone".**
+`SuperBindPolicy.isStale(bound, addresses)` answers `FRESH` / `STALE` /
+`UNKNOWN`. It takes no `BindMode`, because the resolution already says which kind
+of address it is: a **loopback** bind is always assigned while the stack exists,
+the **wildcard** bind (`PUBLIC`) listens on whatever the device has now, and any
+other address is the one `LAN` picked, assigned only while its interface is up.
+`addresses` is nullable, and that is the important half: a ROM that refuses
+interface enumeration yields `UNKNOWN`, never `STALE`. `localAddresses()` keeps
+its old shape (a failure collapses to an empty list, right for choosing an
+address at start); `localAddressesOrNull()` is the form a *question* needs.
+
+**2. A callback, not a timer, and the callback is only a question.**
+`NetworkWatcher` (one small Android file, `service/NetworkWatcher.kt`) registers
+`registerDefaultNetworkCallback` on start and unregisters on stop, so nothing
+wakes the process when the network is quiet and nothing outlives the service.
+It calls `ServerRuntime.refreshDataPlane()`, and **that** decides:
+`DataPlaneRebindPolicy.decide(serving, freshness)` returns `REBIND` in exactly
+one combination — the plane is serving **and** the address is measured `STALE`.
+`FRESH` needs nothing, and `UNKNOWN` must not become a reason to move a healthy
+listener. The re-check is deliberately not trusted to the callback: `onAvailable`
+can arrive late or not at all in Doze, so the reconcile re-reads the interfaces
+when it runs.
+
+**3. A forced reload, because the reference shortcut is right everywhere else.**
+`reload()` applies a reference-only edit (`npub`, relays, `remoteBridge`) in
+place without rebinding (D54). Here the document did **not** change, so
+`sameRuntimePolicy` is true and that shortcut would leave the dead address in
+place while reporting a reload. `reload(forceRebind = true)` skips it, and the
+parameter is the whole distinction: *reference edit* versus *rebind*. The same
+decision governs the operator's own **reload** button: `reloadSuperServer()`
+rebinds when the address is measured gone and applies in place otherwise — a
+reload that answers "done" while the plane still listens on an address that is
+gone is the same lie as a green lamp, and the button an operator reaches for
+when the screen says "unreachable" has to be the one that fixes it.
+
+**4. The status says it, and the Doctor names it.**
+`super.status()` and the connect document's `dataPlane` block carry
+`stale: true | false | null` — a tri-state, because `null` is "not measured" and
+the project does not turn that into a boolean (D80). The Doctor's `data_plane`
+row becomes `BAD` with `DATA_PLANE_ADDRESS_STALE` when the plane is running and
+the address is gone; a stale flag can never rename a plane that is not listening,
+because the two faults are exclusive. The advice is `RESTART_SERVER` — the
+opposite of D113 — because here a restart really does re-resolve the address and
+bind the new one, and the port was never the problem.
+
+*Deliberately not done:* measuring `stale` from a cached flag (it changes when
+the phone moves, so it is read at request time); a `NetworkRequest` with
+capabilities Grom does not use (the default network is the whole question);
+rebinding on `UNKNOWN` ("could not look" is not evidence); retrying a failed
+rebind on a timer (the next network change asks again, and a loop here would
+rebind a plane that cannot bind forever); and turning the mesh or the tunnel
+into their own watchers — one measurement, one place.
+
+*Enforced by:* `SuperBindPolicyTest` (the whole matrix, including the two null
+cases), `DataPlaneRebindPolicyTest` (every combination; exactly one rebinds),
+`DataPlaneRebindIntegrationTest` (a real socket: the port is released and the new
+address serves while the old one refuses), `DoctorRulesTest`,
+`DoctorFacadeTest`, `EmbedHealthTest`, `tools/test-policy` #89–#91,
+`docs/DOCTOR.md`, `docs/TWO-IN-ONE.md` §9.
+
+*The honest limit:* the callback itself is Android and untestable here. It is
+pinned by policy, and the decision it feeds is tested exhaustively. A rebind
+drops in-flight connections — that is the cost of a plane whose address moved,
+and it is strictly better than a plane that answers nothing.

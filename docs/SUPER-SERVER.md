@@ -288,9 +288,16 @@ POST
 - **Loopback (default).** `127.0.0.1` only. Reachable from the device itself, or
   from a workstation through `adb forward`. Nothing is exposed to the network.
 - **LAN.** Binds the device's *current* site-local IPv4 address. The address is
-  chosen when the server starts; after a Wi-Fi or network change,
-  restart/reload so the new address is picked. If no usable address exists the
-  server refuses with `NO_LAN_ADDRESS` rather than binding something else.
+  chosen when the server starts. If no usable address exists the server refuses
+  with `NO_LAN_ADDRESS` rather than binding something else.
+  After a network change the socket keeps the *old* address, which the phone no
+  longer has, so the plane would report `running: true` and answer nobody. The
+  engine measures that (D114): the status carries `stale`, a network callback
+  asks again on every change, and the plane is rebound — automatically, on its
+  own, without touching the control plane — only when the bound address is
+  measured gone. The operator's own **reload** does the same: it rebinds when
+  the bound address is gone, and applies a reference-only edit in place
+  otherwise.
 - **PUBLIC.** Binds `0.0.0.0`, every IPv4 interface, and requires
   `acknowledgePublicBind=true`. It still requires a credential. This is the
   mode to use behind a reverse proxy, not the mode to leave running.
@@ -336,6 +343,7 @@ no connection of its own for events; the client does.
 | Listener not running | `PUBLIC_NOT_ACKNOWLEDGED` | `bind=PUBLIC` without `acknowledgePublicBind=true`. Use the app (it sets it) or set the field deliberately. |
 | Listener not running | `NO_LAN_ADDRESS` | LAN mode and no usable IPv4 address. Connect to Wi-Fi/Ethernet and restart/reload. |
 | Listener not running | `BIND_FAILED: <class>` | The socket could not be bound, typically the port is in use. Change the port; there is no retry on another address. |
+| Listener **running**, `stale: true` | `DATA_PLANE_ADDRESS_STALE` (Doctor) | Its address is no longer on the device — the plane is up and unreachable. The engine rebinds on the next network change; a forced reload does it now. |
 | Login answers `403` | `PASSWORD_AUTH_DISABLED` | `auth=KEY`; use a signed request, or change the mode to `BOTH`. |
 | Login answers `429` | `TOO_MANY_REQUESTS` | Rate limit or 5 failed logins in 60 s (300 s lockout). Wait for `Retry-After`, then retry. |
 | Any endpoint answers `401` | `UNAUTHORIZED` | Missing, malformed, expired or wrong credential; a signed request with a wrong canonical string, stale timestamp or reused nonce looks identical by design. Check the header set and the canonical bytes. A reload also invalidates sessions. |

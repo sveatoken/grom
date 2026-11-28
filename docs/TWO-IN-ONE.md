@@ -429,8 +429,22 @@ GromEmbed.health(context) { health ->
         // it.detail is the platform token, e.g. "BindException"
         showPortPicker()      // NOT a restart: the same port fails identically
     }
+    health.advice.firstOrNull { it.code == EmbedHealth.DATA_PLANE_ADDRESS_STALE }?.let {
+        // The plane is running on an address the phone no longer has (D114).
+        restartServer()       // a restart re-resolves the LAN address
+    }
 }
 ```
+
+**The address, not only the port (D114).** A `LAN` bind is a *specific* address,
+and a phone changes networks. The socket survives the change, so a plane can be
+`running: true` on an address the device no longer has — advertised by discovery,
+forwarded to by the tunnel, and unreachable by everyone. The engine measures
+this itself (`SuperBindPolicy.isStale`) and a small `NetworkWatcher` asks it again
+whenever Android reports a network change; the plane is rebound only when the
+answer is a measured `STALE`. A host does not have to do anything: it appears as
+`DATA_PLANE_ADDRESS_STALE` in `health` with the `RESTART_SERVER` action, and as
+`"stale"` in the data plane's status.
 
 ### 3.4 Start from a visible Activity
 
@@ -614,7 +628,7 @@ An operator may have both. The rules follow from the code:
 | Tokens | Separate. Rotating one does not affect the other. |
 | Node identity | Separate `nodeId`s, separate peer stores. Pair them if you want them to see each other (`Devices`, D70–D75). |
 | Control port | **Must differ** (D85). Use 47101+ for the embedded one. |
-| Public data plane | Separate ports and separate credentials. The default is 47002 for both, so the embedded one should pass `dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT` (`47003..47099`, remembered); only one may take a given port, and the second gets `PORT_IN_USE` or `DATA_PLANE_BIND_FAILED` — never a silent move (D113). |
+| Public data plane | Separate ports and separate credentials. The default is 47002 for both, so the embedded one should pass `dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT` (`47003..47099`, remembered); only one may take a given port, and the second gets `PORT_IN_USE` or `DATA_PLANE_BIND_FAILED` — never a silent move (D113). Each plane also follows its own network: a LAN bind that loses its address is rebound, not left answering `running: true` (D114). |
 | SSH tunnels | Separate saved targets; the forward-port uniqueness rule is per app (C0). Give each its own port on the VPS. |
 | Uninstall | Removing one leaves the other running and intact. |
 
@@ -635,6 +649,7 @@ with its own scopes. Both can be paired into the same roster.
 | `PORT_CONFLICT` | The data plane was given the control plane's port | Use `dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT`. |
 | `BAD_DATA_PLANE_PORT` | The data plane port is outside `1..65535` | Use a real port, or `DATA_PLANE_AUTO_PORT`. |
 | `DATA_PLANE_BIND_FAILED` in `health` | Switched on, but its port is held (often the standalone Grom on 47002) | Offer a port change; **do not** offer a restart — it fails identically. |
+| `DATA_PLANE_ADDRESS_STALE` in `health` | Running, but on an address the phone no longer has (Wi-Fi changed, VPN came up) | Offer a restart; the engine usually already rebound by itself — the row is the one that says it did not. |
 | Nothing runs after a reboot | Either the host's `BootReceiver` is missing, or `setStartOnBoot` was never called | Follow §3.4.1: both halves are required. |
 | `PORT_CHANGE_RESTART_REQUIRED` | Port changed while the server runs | `GromEmbed.stop`, then `start`. |
 | `FOREGROUND_START_NOT_ALLOWED` | Started from the background (Android 12+) | Start from a visible Activity and offer a retry button. |
@@ -667,6 +682,7 @@ with its own scopes. Both can be paired into the same roster.
 - [ ] Boot: the `BootReceiver` declaration (§3.4.1) **and**
       `GromEmbed.setStartOnBoot(context, true)`. One without the other is silent.
 - [ ] `DATA_PLANE_BIND_FAILED` renders a **port** chooser, not a restart button.
+- [ ] `DATA_PLANE_ADDRESS_STALE` renders a **restart**, not a port chooser (D114).
 - [ ] Merged manifest reviewed.
 - [ ] The operator has been told: no uptime guarantee, no cloud account, no
       shared disk, and what "pair a device" means if you expose one.
@@ -723,12 +739,20 @@ A process whose status document names a state these rules do not recognise
 | `BACKGROUND_RESTRICTED`, `STORAGE_LOW` | `OPEN_APP_SETTINGS` |
 | `PROCESS_STOPPED`, `PROCESS_STOPPED_UNCLEAN`, `PROCESS_QUARANTINED`, `AGENT_CRASHING`, `DATA_PLANE_NOT_RUNNING` | `RESTART_SERVER` |
 | `DATA_PLANE_BIND_FAILED` | `CHANGE_DATA_PLANE_PORT` — **not** a restart (D113) |
+| `DATA_PLANE_ADDRESS_STALE` | `RESTART_SERVER` — the port is fine; the address moved (D114) |
 | `EXIT_CRASH`, `EXIT_CRASH_NATIVE`, `EXIT_ANR`, `EXIT_UNRECORDED` | `RESTART_SERVER` |
 | `PROCESS_NO_RUNTIME`, `BRIDGE_NOT_CONNECTED`, anything new | `NONE` (nothing a button can fix) |
 
 Only a `BAD` row produces advice. A `NOTICE` — `DATA_PLANE_OFF`, `BRIDGE_NONE` —
 is a decision the operator made, and nagging about it would teach them to ignore
 the screen.
+
+`DATA_PLANE_BIND_FAILED` and `DATA_PLANE_ADDRESS_STALE` are the two data plane
+faults, and they are mutually exclusive — one plane cannot be both bound and not
+bound — but they need opposite advice. A **held port** is cleared by another
+port, and a restart fails identically. A **stale address** is cleared by a
+restart, and a port picker would send the operator to change something that was
+never wrong.
 
 `DATA_PLANE_BIND_FAILED` is the one code whose advice is neither a system page
 nor a restart: the port is held, so the only thing that clears it is another
@@ -757,6 +781,9 @@ own control.
 | the data plane port is choosable, auto, and never silently replaced (D113) | `DataPlanePortResolveTest`, `tools/test-policy` #86 |
 | a held data plane port is named, and its advice is a port change (D113) | `DoctorRulesTest`, `EmbedHealthTest`, `DoctorFacadeTest`, `tools/test-policy` #87 |
 | the boot recipe is declared by the host and does nothing without the opt-in (D113) | `tools/check-embed` (builds a host with the receiver and asserts the merged manifest), `tools/test-policy` #88 |
+| only a specific address can be stale, and not measured is never stale (D114) | `SuperBindPolicyTest`, `DataPlaneRebindPolicyTest`, `tools/test-policy` #89 |
+| a network change — and the operator's reload — rebinds only a serving plane on a vanished address (D114) | `DataPlaneRebindPolicyTest` (every combination), `DataPlaneRebindIntegrationTest` (real sockets: the port is released, the new address serves, the old one refuses), `tools/test-policy` #90 |
+| a running plane on a vanished address is never green (D114) | `DoctorRulesTest`, `DoctorFacadeTest`, `EmbedHealthTest`, `DashboardModelTest`, `tools/test-policy` #91 |
 | every code in §9 is documented | `tools/test-policy` #54 |
 | a health check never starts the server | `GromClient.bind(createIfMissing = false)`, `GromEmbedStartCodeTest` |
 | advice opens the right system page | `EmbedSettingsTest` |
