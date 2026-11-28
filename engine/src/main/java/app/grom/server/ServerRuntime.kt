@@ -24,8 +24,10 @@ import app.grom.server.mesh.net.RoutingJsonTransport
 import app.grom.server.superserver.MeshAnswer
 import app.grom.server.core.AgentState
 import app.grom.server.core.BindMode
+import app.grom.server.core.BindPolicy
 import app.grom.server.core.BindResolution
 import app.grom.server.core.ControlPort
+import app.grom.server.core.DataPlanePort
 import app.grom.server.core.HealthGate
 import app.grom.server.core.Redactor
 import app.grom.server.core.SuperBindPolicy
@@ -553,6 +555,46 @@ class ServerRuntime(
                 "enabled=${accepted.enabled} bind=${accepted.bind.name} auth=${accepted.auth.name}"
             )
             return status()
+        }
+    }
+
+    /**
+     * Moves the data plane to a port the embedding host chose (D113).
+     *
+     * This is not a second configuration contract: it copies **one field** of
+     * the already-saved, already-validated document, so nothing else about the
+     * plane can change through this path and no policy is re-decided here. The
+     * two things that can be wrong with a port are refused with the codes the
+     * screen uses — a value outside 1..65535 and a clash with the control plane
+     * — and a refusal writes nothing.
+     *
+     * Unlike the control plane, this can be applied to a running server: the
+     * data plane is reloaded on its own (`SuperServerHost.saveConfig` reloads,
+     * and a changed port is never a reference-only edit), so the process and
+     * the control listener keep serving. Returns `true` when the plane was
+     * moved, `false` when it already served that port.
+     */
+    fun applyDataPlanePort(port: Int): Boolean {
+        synchronized(lock) {
+            if (!BindPolicy.isAllowedPort(port)) {
+                throw ApiException(
+                    400,
+                    DataPlanePort.NOT_ALLOWED,
+                    "the data plane port must be between 1 and 65535"
+                )
+            }
+            if (port == this.port) {
+                throw ApiException(
+                    400,
+                    DataPlanePort.PORT_CONFLICT,
+                    "the data plane must not share the control plane's port ($port)"
+                )
+            }
+            val current = superServer.currentConfig()
+            if (current.port == port) return false
+            superServer.saveConfig(current.copy(port = port))
+            safeAudit("super.port", "port=$port")
+            return true
         }
     }
 

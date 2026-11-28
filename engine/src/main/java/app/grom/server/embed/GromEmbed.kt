@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import app.grom.server.core.BindPolicy
+import app.grom.server.core.BindResolution
 import app.grom.server.core.ControlPort
+import app.grom.server.core.DataPlanePort
+import app.grom.server.core.SuperBindPolicy
 import app.grom.server.doctor.AndroidDoctorProbe
 import app.grom.server.doctor.DoctorFacade
 import app.grom.server.doctor.DoctorReport
@@ -13,6 +16,8 @@ import app.grom.server.doctor.RunMarkerStore
 import app.grom.server.http.JsonParser
 import app.grom.server.service.GromPrefs
 import app.grom.server.service.GromService
+import app.grom.server.superserver.SuperServerConfig
+import app.grom.server.superserver.SuperServerConfigStore
 import app.grom.sdk.GromClient
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -87,6 +92,24 @@ object GromEmbed {
          */
         val controlPort: Int? = null,
         /**
+         * The public data plane port this host wants (D113).
+         *
+         * The control port alone was not enough to coexist with an installed
+         * Grom: the data plane defaults to 47002 for both, so the second server
+         * to start could never bind it.
+         *
+         * [AUTO_PORT] (`0`) means "pick one for me": a free port from
+         * `47003..47099`, remembered in the saved data plane configuration and
+         * reused between runs. A specific number is used exactly; `null` keeps
+         * the stored choice (47002 by default, which collides with an installed
+         * Grom unless this host moves it).
+         *
+         * Only a non-null value can refuse a start: a host that never opted in
+         * keeps the old behaviour, and a port that turns out to be taken then
+         * surfaces as `DATA_PLANE_BIND_FAILED` in [health] instead.
+         */
+        val dataPlanePort: Int? = null,
+        /**
          * The version of the consent notice the host showed (D88). Empty means
          * the host does not version its notice — the pre-D88 behaviour.
          */
@@ -104,8 +127,13 @@ object GromEmbed {
         val requested: Boolean,
         val reason: String? = null,
         val detail: String? = null,
-        /** The port the server was asked to serve; `0` when no port was resolved. */
-        val port: Int = 0
+        /** The control port the server was asked to serve; `0` when none was resolved. */
+        val port: Int = 0,
+        /**
+         * The data plane port the server was asked to serve, or `0` when this
+         * start did not touch the data plane at all (D113).
+         */
+        val dataPlanePort: Int = 0
     )
 
     /**
@@ -189,6 +217,52 @@ object GromEmbed {
         return true
     }
 
+    /**
+     * The data plane port in the saved configuration (D113). Defaults to the
+     * standalone server's 47002, which is why a host that wants to coexist with
+     * an installed Grom passes [AUTO_PORT] once and then reads the answer here.
+     */
+    fun dataPlanePort(context: Context): Int = superStore(context).load().port
+
+    /**
+     * Chooses the data plane port without starting anything (D113).
+     *
+     * Refuses a value the plane could never serve, and a value that would take
+     * the control plane's port, because both are refused by the configuration
+     * contract anyway and a host that is told "saved" must not be told "and it
+     * was refused at start". It does not probe — [start] does, and only then is
+     * a conflict a real answer rather than a guess. Installing it into a
+     * running plane still needs [start], which delivers the port to the service.
+     */
+    fun setDataPlanePort(context: Context, port: Int): Boolean {
+        if (!BindPolicy.isAllowedPort(port)) return false
+        if (port == controlPort(context)) return false
+        val store = superStore(context)
+        val current = store.load()
+        if (current.port == port) return true
+        store.save(current.copy(port = port))
+        return true
+    }
+
+    // --------------------------------------------------------------- start-on-boot
+
+    /** Whether the server is allowed to start after a reboot (D14, D113). */
+    fun startOnBoot(context: Context): Boolean = GromPrefs.startOnBoot(context)
+
+    /**
+     * Sets the opt-in that makes the host's `BootReceiver` declaration do
+     * anything (D113).
+     *
+     * The engine cannot declare the receiver for the host: a library manifest
+     * may not add a component the host did not ask for, and a server that comes
+     * back after a reboot is the operator's decision, not the library's. The
+     * host declares the receiver (TWO-IN-ONE §3.2) and calls this; without the
+     * receiver nothing starts, and without this flag the receiver does nothing.
+     */
+    fun setStartOnBoot(context: Context, enabled: Boolean) {
+        GromPrefs.setStartOnBoot(context.applicationContext, enabled)
+    }
+
     // ------------------------------------------------------------------ start
 
     /**
@@ -227,7 +301,33 @@ object GromEmbed {
         choice.refusal?.let { return StartResult(false, it, port = choice.port) }
         if (choice.port != stored) GromPrefs.setPort(app, choice.port)
 
+        // D113. The data plane port is decided with the same rules as the
+        // control port, and only a host that asked for one can be refused by
+        // it: a host that never opted in keeps working exactly as it did, and
+        // a plane that cannot bind then shows up as DATA_PLANE_BIND_FAILED.
+        val store = superStore(app)
+        val superConfig = store.load()
+        val dataChoice = DataPlanePort.resolve(
+            requested = options?.dataPlanePort,
+            stored = superConfig.port,
+            controlPort = choice.port,
+            isFree = dataPlaneProbe(superConfig)
+        )
+        val optedIn = options?.dataPlanePort != null
+        if (optedIn) {
+            dataChoice.refusal?.let {
+                return StartResult(false, it, port = choice.port, dataPlanePort = dataChoice.port)
+            }
+        }
+        // Persisted here (not only in the service) so the choice is remembered
+        // even if the service never comes up: a host that reads
+        // [dataPlanePort] right after a refused start must not see the old port.
+        if (optedIn && dataChoice.port != superConfig.port) {
+            store.save(superConfig.copy(port = dataChoice.port))
+        }
+
         val intent = Intent(app, GromService::class.java)
+        if (optedIn) intent.putExtra(GromService.EXTRA_DATA_PLANE_PORT, dataChoice.port)
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 app.startForegroundService(intent)
@@ -235,13 +335,14 @@ object GromEmbed {
                 app.startService(intent)
             }
             if (options != null) startProjectLoop(app, options, onRegistered)
-            StartResult(true, port = choice.port)
+            StartResult(true, port = choice.port, dataPlanePort = dataChoice.port)
         } catch (failure: Exception) {
             StartResult(
                 requested = false,
                 reason = startFailureCode(failure),
                 detail = failure.javaClass.simpleName,
-                port = choice.port
+                port = choice.port,
+                dataPlanePort = dataChoice.port
             )
         }
     }
@@ -420,6 +521,34 @@ object GromEmbed {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /**
+     * The saved data plane configuration this process will serve (D86, D113).
+     *
+     * Same directory and same store the service uses: the host and the service
+     * are one UID, so reading the document is not a privileged operation, it is
+     * reading a file the same package owns. Nothing is cached here — a stale
+     * copy would be exactly the silent divergence the port decision exists to
+     * prevent.
+     */
+    private fun superStore(context: Context) =
+        SuperServerConfigStore(File(context.filesDir, "grom"))
+
+    /**
+     * The probe for the address the data plane will really bind (D113).
+     *
+     * A LAN plane listens on the phone's own LAN address, and a listener there
+     * does not block a loopback bind — probing loopback would call a taken port
+     * free and hand the host a start that cannot succeed. When the address
+     * cannot be resolved (no LAN yet) the probe falls back to loopback, and the
+     * real bind remains authoritative.
+     */
+    private fun dataPlaneProbe(config: SuperServerConfig): (Int) -> Boolean {
+        val address = (SuperBindPolicy.resolve(config.bind) as? BindResolution.Bound)
+            ?.address
+            ?: BindPolicy.loopbackAddress()
+        return { port -> DataPlanePort.isFree(port, address) }
+    }
+
+    /**
      * A stable code for a refused start.
      *
      * `ForegroundServiceStartNotAllowedException` has its own code because it is
@@ -437,6 +566,15 @@ object GromEmbed {
 
     /** The sentinel for "choose a free control port for me" (D89). */
     const val AUTO_PORT: Int = ControlPort.AUTO_PORT
+
+    /**
+     * The sentinel for "choose a free data plane port for me" (D113).
+     *
+     * The same value as [AUTO_PORT] — one "auto" in the whole API — but a
+     * distinct name, because `Options.dataPlanePort = GromEmbed.AUTO_PORT` reads
+     * like a copy-paste error and this is exactly the field a host gets wrong.
+     */
+    const val DATA_PLANE_AUTO_PORT: Int = DataPlanePort.AUTO_PORT
 
     /** A port change needs a stop/start cycle; the running listener keeps its port. */
     const val PORT_CHANGE_RESTART_REQUIRED: String = ControlPort.RESTART_REQUIRED

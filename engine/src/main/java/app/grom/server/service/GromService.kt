@@ -49,6 +49,23 @@ class GromService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundSafely()
+        // D113: the host resolved the data plane port before asking for the
+        // service, so the choice arrives with the start. It is applied *before*
+        // `runtime.start()`: a fresh start then binds the chosen port once, and
+        // a start delivered to a service that is already running moves the data
+        // plane on its own (the control listener is not affected).
+        //
+        // A refusal here is not fatal to the server: the control plane is still
+        // useful, and the port never moves silently. The data plane then fails
+        // to bind on the old port, which the Doctor names as
+        // DATA_PLANE_BIND_FAILED rather than a generic "not running".
+        val requestedDataPlanePort = intent?.getIntExtra(EXTRA_DATA_PLANE_PORT, 0) ?: 0
+        if (requestedDataPlanePort > 0) {
+            runCatching { runtime.applyDataPlanePort(requestedDataPlanePort) }
+                .onFailure {
+                    Log.w(TAG, "data plane port refused: ${it.javaClass.simpleName}")
+                }
+        }
         return try {
             runtime.start()
             servingPort = runtime.port
@@ -547,6 +564,17 @@ class GromService : Service() {
         private const val CHANNEL_ID = "grom-server"
         private const val NOTIFICATION_ID = 47001
         private const val NOTIFY_FLUSH_MS = 2_500L
+
+        /**
+         * The data plane port the host chose, on the start intent (D113).
+         *
+         * It travels with the start instead of being read from the
+         * configuration file, because a start delivered to a service that is
+         * already running must still move the plane — writing the file alone
+         * would leave a live listener on the old port while the file described
+         * the new one, which is exactly the silent divergence this avoids.
+         */
+        const val EXTRA_DATA_PLANE_PORT: String = "app.grom.server.extra.DATA_PLANE_PORT"
 
         /**
          * The control port this process is serving, or `-1` (D85).

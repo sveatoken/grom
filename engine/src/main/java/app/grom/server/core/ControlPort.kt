@@ -128,3 +128,11 @@ object ControlPort {
         }
     }
 }
+
+/**
+ * A port decision, whichever plane made it (D85, D113).
+ *
+ * [DataPlanePort] returns the same shape as this file, so a host handles both
+ * ports with one branch instead of two near-identical ones.
+ */
+typealias PortChoice = ControlPort.Choice
