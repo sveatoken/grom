@@ -23,12 +23,15 @@ import app.grom.server.mesh.net.LanBeaconNode
 import app.grom.server.mesh.net.RoutingJsonTransport
 import app.grom.server.superserver.MeshAnswer
 import app.grom.server.core.AgentState
+import app.grom.server.core.BindFreshness
 import app.grom.server.core.BindMode
 import app.grom.server.core.BindPolicy
 import app.grom.server.core.BindResolution
 import app.grom.server.core.ControlPort
 import app.grom.server.core.DataPlanePort
+import app.grom.server.core.DataPlaneRebindPolicy
 import app.grom.server.core.HealthGate
+import app.grom.server.core.RebindDecision
 import app.grom.server.core.Redactor
 import app.grom.server.core.SuperBindPolicy
 import app.grom.server.core.SupervisorPolicy
@@ -48,6 +51,7 @@ import app.grom.server.notify.TelegramNotifier
 import app.grom.server.projects.ProjectNamespace
 import app.grom.server.projects.ProjectRegistry
 import app.grom.server.service.GromPrefs
+import app.grom.server.service.NetworkWatcher
 import app.grom.server.superserver.plugins.ai.AiConfigEditor
 import app.grom.server.superserver.plugins.ai.AiDocuments
 import app.grom.server.superserver.plugins.ai.AiEdit
@@ -206,6 +210,21 @@ class ServerRuntime(
     }
     private val policy = SupervisorPolicy()
     private val agentClient = AgentClient()
+
+    /**
+     * The network callback that keeps the data plane on a real address (D114).
+     *
+     * It is a *hint*, not a decision: it calls [refreshDataPlane], which asks
+     * [SuperBindPolicy] whether the bound address is still assigned and rebinds
+     * only when it is not. It is registered by [start] and removed by [stop],
+     * so it never outlives the service and never runs on its own.
+     */
+    private val networkWatcher = NetworkWatcher(
+        context = context,
+        onNetworksChanged = { refreshDataPlane() },
+        logger = { line -> log(line) }
+    )
+
     private val scheduler: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "grom-supervisor").apply { isDaemon = true }
@@ -324,6 +343,11 @@ class ServerRuntime(
             // expected to start the service deliberately (D55); nothing binds
             // unless that happens.
             superServer.start()
+            // D114: the bound address can disappear under a running plane when
+            // the phone changes network. The callback only says "ask again";
+            // refreshDataPlane() measures before it touches the listener, and it
+            // is removed with the service below.
+            networkWatcher.start()
             // Discovery is opt-in and inert until a configuration enables it;
             // it never runs while the server is stopped.
             runCatching { mesh.start() }
@@ -343,6 +367,7 @@ class ServerRuntime(
             if (!running) return
             safeAudit("server.stop", "")
             running = false
+            networkWatcher.stop()
             runCatching { mesh.stop() }
             superServer.stop()
             fleet.onDataPlaneStopped()
@@ -516,6 +541,15 @@ class ServerRuntime(
      * Re-reads the persisted super-server configuration and restarts only that
      * listener. The control plane and the agent are untouched, so an operator
      * can change exposure without dropping the supervisor.
+     *
+     * D114: this is the button an operator reaches for when the screen says the
+     * plane is unreachable, so it must actually fix that case. The document is
+     * unchanged then, and an ordinary reload takes the reference-only shortcut
+     * and keeps the dead address — a reload that answers "done" while nothing
+     * moved is the same class of lie as a green lamp. The same
+     * [DataPlaneRebindPolicy] therefore decides: rebind if the bound address is
+     * measured gone, otherwise apply in place as before (so a reference edit
+     * still never drops a connection).
      */
     fun reloadSuperServer(): Map<String, Any?> {
         synchronized(lock) {
@@ -526,7 +560,11 @@ class ServerRuntime(
                     "start the server before reloading the access configuration"
                 )
             }
-            superServer.reload()
+            val rebind = DataPlaneRebindPolicy.decide(
+                serving = superServer.isRunning(),
+                freshness = superServer.addressFreshness()
+            ) == RebindDecision.REBIND
+            superServer.reload(forceRebind = rebind)
             return status()
         }
     }
@@ -594,6 +632,54 @@ class ServerRuntime(
             if (current.port == port) return false
             superServer.saveConfig(current.copy(port = port))
             safeAudit("super.port", "port=$port")
+            return true
+        }
+    }
+
+    /**
+     * Re-binds the data plane when the address it listens on no longer exists
+     * (D114). Returns `true` only when a rebind actually happened.
+     *
+     * Why this is needed at all: the listener is bound to whatever
+     * [SuperBindPolicy.resolve] chose at start, and a `LAN` bind is a *specific*
+     * address (`192.168.x.y`). When the phone leaves that network the socket
+     * stays open on an address the device no longer has — `running: true`, and
+     * nothing can reach it: the LAN beacon, an SSH tunnel and the mesh all
+     * point at an address that is gone. Nothing in Android tells the socket, so
+     * the plane has to be rebuilt.
+     *
+     * Three rules, each of them the project's own:
+     *
+     *  - **Only when measured stale.** [DataPlaneRebindPolicy] is the whole
+     *    decision: [BindFreshness.STALE] on a serving plane is the only trigger;
+     *    `FRESH` and `UNKNOWN` do nothing, so a failed interface enumeration can
+     *    never move a healthy plane and a loopback or wildcard bind never moves
+     *    at all.
+     *  - **Never a plane that is not serving.** A stopped or disabled plane has
+     *    no bound address, and rebinding one nobody asked for is exactly the
+     *    thing [reloadSuperServer] refuses.
+     *  - **A forced reload, not the reference shortcut.** The document did not
+     *    change, so an ordinary `reload()` takes the "reference only" path and
+     *    leaves the dead address in place.
+     *
+     * A rebind is bounded and observable: the old listener stops, the new one
+     * starts from the same validated document, and the audit log records the
+     * address it moved from and to. If the new address cannot be resolved the
+     * plane reports `NO_LAN_ADDRESS`, which is the truthful state.
+     */
+    fun refreshDataPlane(): Boolean {
+        synchronized(lock) {
+            if (!running) return false
+            val decision = DataPlaneRebindPolicy.decide(
+                serving = superServer.isRunning(),
+                freshness = superServer.addressFreshness()
+            )
+            if (decision != RebindDecision.REBIND) return false
+            val previous = superServer.addressLabel()
+            superServer.reload(forceRebind = true)
+            val current = superServer.addressLabel()
+            safeAudit("super.rebind.stale", "from=$previous to=$current")
+            log("data plane rebound: the bound address was no longer assigned ($previous -> $current)")
             return true
         }
     }

@@ -3,6 +3,7 @@ package app.grom.server.superserver
 
 import android.content.Context
 import app.grom.server.cluster.PairingPort
+import app.grom.server.core.BindFreshness
 import app.grom.server.core.BindResolution
 import app.grom.server.core.SuperBindPolicy
 import app.grom.server.http.HttpResponse
@@ -18,6 +19,7 @@ import app.grom.server.superserver.plugins.lightning.LightningBackend
 import app.grom.server.superserver.plugins.lightning.LightningBackendFactory
 import app.grom.server.superserver.plugins.lightning.LightningPlugin
 import java.io.File
+import java.net.InetAddress
 
 /**
  * Owns the lifecycle of the public data plane inside the server process.
@@ -140,7 +142,7 @@ class SuperServerHost(
         }
     }
 
-    fun reload() {
+    fun reload(forceRebind: Boolean = false) {
         synchronized(lock) {
             if (!started) {
                 // A reload before start would bind a socket nobody asked for.
@@ -153,7 +155,12 @@ class SuperServerHost(
             // Changing only npub/relays/remoteBridge cannot invalidate a session
             // or a listener, so it is applied in place (D54). Everything else
             // rebuilds the whole plane, as before.
-            if (server != null && config.sameRuntimePolicy(loaded)) {
+            //
+            // D114: a *forced* reload skips that shortcut on purpose. The
+            // shortcut is right for a reference edit and wrong for a rebind —
+            // when the document did not change, `sameRuntimePolicy` is true and
+            // the plane would keep the address that no longer exists.
+            if (!forceRebind && server != null && config.sameRuntimePolicy(loaded)) {
                 config = loaded
                 lastError = configStore.lastError
                 audit(
@@ -164,7 +171,7 @@ class SuperServerHost(
                 logger("super server reference configuration updated without rebinding")
                 return
             }
-            audit("super.reload", "")
+            audit(if (forceRebind) "super.rebind" else "super.reload", "")
             stopLocked()
             startLocked()
         }
@@ -174,6 +181,45 @@ class SuperServerHost(
 
     /** The service ids this plane currently serves; empty while stopped (D101). */
     fun serviceIds(): Set<String> = registry.ids().toSet()
+
+    /** The address label for status and the audit trail; never a secret (D59). */
+    fun addressLabel(): String =
+        server?.takeIf { it.isRunning() }?.address ?: "not bound"
+
+    /**
+     * The address this plane listens on, or `null` when nothing is bound (D114).
+     *
+     * Read from the live listener rather than from the saved document: a
+     * configuration that is enabled but refused to bind has no address, and
+     * reporting the one it *wanted* would be the green-lamp mistake again.
+     */
+    fun boundAddress(): InetAddress? = server?.takeIf { it.isRunning() }?.boundAddress
+
+    /**
+     * Whether [boundAddress] still exists on this device (D114).
+     *
+     * [addresses] is injectable so the decision is a JVM test; it defaults to a
+     * fresh enumeration, which is the honest reading at the moment it is asked.
+     * A stopped plane, a refused bind and an unreadable interface list all
+     * answer [BindFreshness.UNKNOWN] — never `STALE`, because there is nothing
+     * measured to be stale.
+     */
+    fun addressFreshness(
+        addresses: List<InetAddress>? = SuperBindPolicy.localAddressesOrNull()
+    ): BindFreshness = SuperBindPolicy.isStale(boundAddress(), addresses)
+
+    /**
+     * `true` while the plane listens on an address the phone no longer has,
+     * `false` while it is still assigned, `null` when nothing was measured.
+     *
+     * `null` is deliberate and matches the project's convention elsewhere
+     * (D80): "not measured" is a different sentence from "fine".
+     */
+    private fun staleFlag(): Boolean? = when (addressFreshness()) {
+        BindFreshness.STALE -> true
+        BindFreshness.FRESH -> false
+        BindFreshness.UNKNOWN -> null
+    }
 
     /**
      * Persists an already-validated document and applies it (D86).
@@ -229,7 +275,10 @@ class SuperServerHost(
             "enabled" to config.enabled,
             "running" to (current?.isRunning() == true),
             "bind" to config.bind.name,
-            "address" to (current?.address ?: "not bound"),
+            "address" to addressLabel(),
+            // D114: measured on every read, never cached, because the answer
+            // changes when the phone changes network. `null` = not measured.
+            "stale" to staleFlag(),
             "port" to config.port,
             "auth" to config.auth.name,
             "passwordSet" to (config.passwordHash != null),
@@ -354,18 +403,22 @@ class SuperServerHost(
                 // Read at request time: the accept socket is assigned after
                 // this lambda is built, and a stopped plane must never answer
                 // with the address it used to have.
-                linkedMapOf(
+                linkedMapOf<String, Any?>(
                     "enabled" to config.enabled,
                     "running" to (server?.isRunning() == true),
                     "bind" to config.bind.name,
-                    "address" to (server?.address ?: "not bound"),
+                    "address" to addressLabel(),
+                    // D114: a running plane whose address vanished is not
+                    // reachable, and a client that only reads `running` would
+                    // believe otherwise.
+                    "stale" to staleFlag(),
                     "port" to config.port,
                     "maxBodyBytes" to config.maxBodyBytes
                 )
             },
             serverStatus = {
                 mapOf(
-                    "address" to (server?.address ?: "not bound"),
+                    "address" to addressLabel(),
                     "port" to config.port,
                     "limits" to mapOf(
                         "maxBodyBytes" to config.maxBodyBytes,

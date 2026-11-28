@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -62,6 +63,16 @@ class SuperServer(
 
     val address: String
         get() = "${bind.display}:${if (boundPort > 0) boundPort else config.port}"
+
+    /**
+     * The address this listener is actually bound to (D114).
+     *
+     * The host compares it with the device's current addresses to answer "is
+     * this plane still reachable": a LAN bind keeps its socket after the phone
+     * changes network, so the address is the only way to tell.
+     */
+    val boundAddress: InetAddress
+        get() = bind.address
 
     fun start() {
         if (running) return

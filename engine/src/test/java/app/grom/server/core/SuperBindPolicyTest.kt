@@ -71,4 +71,112 @@ class SuperBindPolicyTest {
             SuperBindPolicy.describe(BindResolution.Rejected("NO_LAN_ADDRESS", "x"), 47_002)
         )
     }
+
+    // ------------------------------------------- D114: is the bound address stale
+
+    private fun bound(value: String) =
+        BindResolution.Bound(address(value), value)
+
+    @Test
+    fun aLoopbackBindIsNeverStaleBecauseLoopbackIsAlwaysAssigned() {
+        assertEquals(
+            BindFreshness.FRESH,
+            SuperBindPolicy.isStale(bound("127.0.0.1"), emptyList())
+        )
+        // Even with the enumeration entirely unavailable: loopback cannot leave.
+        assertEquals(
+            BindFreshness.FRESH,
+            SuperBindPolicy.isStale(bound("127.0.0.1"), null)
+        )
+    }
+
+    @Test
+    fun aWildcardBindIsNeverStaleBecauseItFollowsTheInterfaces() {
+        assertEquals(
+            BindFreshness.FRESH,
+            SuperBindPolicy.isStale(bound("0.0.0.0"), emptyList())
+        )
+        assertEquals(
+            BindFreshness.FRESH,
+            SuperBindPolicy.isStale(bound("0.0.0.0"), null)
+        )
+    }
+
+    @Test
+    fun aLanAddressThatIsStillAssignedIsFresh() {
+        assertEquals(
+            BindFreshness.FRESH,
+            SuperBindPolicy.isStale(
+                bound("192.168.1.50"),
+                listOf(address("127.0.0.1"), address("192.168.1.50"))
+            )
+        )
+    }
+
+    @Test
+    fun aLanAddressThatLeftTheDeviceIsStale() {
+        // The phone moved to another network: the socket still exists, the
+        // address does not. This is the whole point of D114.
+        assertEquals(
+            BindFreshness.STALE,
+            SuperBindPolicy.isStale(
+                bound("192.168.1.50"),
+                listOf(address("127.0.0.1"), address("10.0.0.7"))
+            )
+        )
+        assertEquals(
+            BindFreshness.STALE,
+            SuperBindPolicy.isStale(
+                BindResolution.Bound(address("192.168.1.50"), "192.168.1.50"),
+                emptyList()
+            )
+        )
+    }
+
+    @Test
+    fun anUnreadableInterfaceListIsUnknownNotStale() {
+        // A locked-down ROM refuses enumeration. "I could not look" must never
+        // become "your server is broken" — that would rebind a healthy plane.
+        assertEquals(
+            BindFreshness.UNKNOWN,
+            SuperBindPolicy.isStale(bound("192.168.1.50"), null)
+        )
+    }
+
+    @Test
+    fun aRefusedOrAbsentBindHasNothingToBeStale() {
+        assertEquals(
+            BindFreshness.UNKNOWN,
+            SuperBindPolicy.isStale(
+                BindResolution.Rejected("NO_LAN_ADDRESS", "x"),
+                listOf(address("192.168.1.50"))
+            )
+        )
+        assertEquals(
+            BindFreshness.UNKNOWN,
+            SuperBindPolicy.isStale(null as java.net.InetAddress?, listOf(address("192.168.1.50")))
+        )
+    }
+
+    @Test
+    fun theAddressFormAndTheResolutionFormAgree() {
+        val candidate = address("192.168.1.50")
+        val current = listOf(address("192.168.1.50"))
+        assertEquals(
+            SuperBindPolicy.isStale(bound("192.168.1.50"), current),
+            SuperBindPolicy.isStale(candidate, current)
+        )
+        assertEquals(
+            SuperBindPolicy.isStale(bound("10.9.9.9"), current),
+            SuperBindPolicy.isStale(address("10.9.9.9"), current)
+        )
+    }
+
+    @Test
+    fun theEnumerationKeepsNotMeasuredApartFromTheList() {
+        // Whatever this host has, the two entry points must agree: the list
+        // form collapses a failure, the nullable form does not.
+        val nullable = SuperBindPolicy.localAddressesOrNull()
+        assertEquals(SuperBindPolicy.localAddresses(), nullable ?: emptyList<InetAddress>())
+    }
 }
