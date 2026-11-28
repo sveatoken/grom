@@ -145,6 +145,7 @@ val result = GromEmbed.start(
         heartbeat = true,                  // repeat the announcement (default)
         heartbeatIntervalMs = 30_000,      // clamped to 5 s … 10 min
         controlPort = GromEmbed.AUTO_PORT, // D89: a free 47100..47199 port
+        dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT, // D113: 47003..47099
         noticeVersion = NOTICE             // D88: the text the operator saw
     )
 ) { registered ->                      // runs on a background thread
@@ -162,6 +163,18 @@ if (!result.requested) {
 a previously chosen free port is reused, and a running listener is never moved
 (`PORT_CHANGE_RESTART_REQUIRED`). Use an explicit number (`47101`) instead if the
 host has its own configuration screen.
+
+`dataPlanePort` is the same decision one plane over (D113), and it is the one a
+host that expects to sit beside an installed Grom actually needs: the public data
+plane defaults to **47002** for the standalone app and for every host, so a
+second server bound its control port, said `running: true`, and never served
+`/v1/*`. `DATA_PLANE_AUTO_PORT` picks a free port from `47003..47099`, remembers
+it and returns it in `result.dataPlanePort`. Unlike the control plane, a change
+is applied to a **running** server: the port travels with the service start, so
+the data plane rebinds on its own and the control plane keeps serving. Leaving it
+`null` keeps the old behaviour and cannot refuse a start; a plane that later
+fails to bind is reported as `DATA_PLANE_BIND_FAILED` (advice:
+`CHANGE_DATA_PLANE_PORT`, never a restart).
 
 `start` returns as soon as the platform accepts the foreground-service start.
 `requested = true` does **not** mean the agent is ready: the runtime may be
@@ -259,6 +272,15 @@ disk.
 | `meshSetSharesJson(json)` / `meshCallJson(json)` | **API 11**: which services a peer may use, and one relayed call through the existing signed API |
 | `sshVerify(id, trustFingerprint)` | **API 12**: one credential check that works without the data plane and reports the stage that broke (D106) |
 | `sshSetActiveJson(id)` | **API 12**: marks the operator's current server; it is a label, not a behaviour (D107) |
+
+### Choosing the data plane port (D113)
+
+`GromEmbed.Options.dataPlanePort` (or `GromEmbed.setDataPlanePort`) moves the
+public data plane off 47002, which a standalone Grom also holds.
+`GromEmbed.dataPlanePort` reads the stored choice. A refused bind is named in
+`health` as `DATA_PLANE_BIND_FAILED` with the platform token in
+`EmbedAdvice.detail`, and the advice is to choose another port — restarting a
+server whose port is taken fails identically. Rules in `docs/TWO-IN-ONE.md` §3.3.
 
 ### Choosing the control port (D85)
 

@@ -27,6 +27,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1N — an SSH/VPS you can actually diagnose, and more than one** | **done** | stage-based failure codes and keyboard-interactive passwords (D105), `sshVerify` without the data plane (D106), one current server and four live tunnels (D107); API **12**; `docs/SSH-BRIDGE.md` |
 | **1P — the tunnel carries only what is bound, and says what the server accepts** | **done** | the forward reaches the endpoint the data plane is bound to, LAN included (D111), and an auth failure names the methods the server offered (D110); `docs/SSH-BRIDGE.md` §7a |
 | **1Q — the embedding guide is executed, and builds in someone else's root** | **done** | the agent path is module-relative, the host-side `pickFirsts` contract is documented, `examples/embedded` is a compiled caller, and `tools/check-embed` builds a host APK from an unrelated root; D112 |
+| **1R — two embedded servers on one phone** | **done** | a choosable/automatic **data plane** port (`47003..47099`, remembered, never a fallback), a named bind failure with a port-change action instead of a useless restart, and the host-side boot recipe with its opt-in; D113 |
 | **1B — core hardening** | **next** | `apps/AppManifest.kt`, `apps/PortAllocator.kt`, `apps/HealthGate.kt`, `apps/ReleaseStore.kt`, `proc/ChildProcess.kt`, `adapters/`, `auth/Scope.kt` — none exist yet |
 | **2 — Application Manager MVP** | **blocked by 1B** | `apps/ApplicationManager.kt`, `apps/AppSupervisor.kt`, the gateway, `/v1/apps` |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -34,7 +35,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.21.0` (versionCode 23). The fourteen gates in `tools/run-gates`
+Current version: `0.22.0` (versionCode 24). The fourteen gates in `tools/run-gates`
 are the baseline; every phase below adds tests, not gates that replace them.
 
 **The next concrete action** is T-01 (`apps/AppManifest.kt`), because every later
@@ -879,3 +880,32 @@ Not closed: the example is a library, so no host *application* runs on a device 
 this repository; a real host that already has its own `packaging` block must merge
 the patterns rather than replace them; and the engine is still one module, so a
 host cannot opt out of the mesh permissions it does not use.
+
+### Phase 1R — two embedded servers on one phone (D113) — **done**
+
+`GromEmbed.Options.dataPlanePort` closes the last coexistence hole. D85/D89 moved
+the control port and called the problem solved, but the **public data plane**
+defaulted to 47002 for the standalone app and for every host, so the second server
+bound its control port, reported `running: true`, and never served a byte on
+`/v1/*`.
+
+- `DataPlanePort` mirrors `ControlPort` with an automatic band of `47003..47099`
+  (below the control band, above the standalone default, so two automatic choices
+  cannot collide), a remembered choice, a probe on the address the plane will
+  really bind (LAN included), and `PORT_IN_USE`/`PORT_CONFLICT`/
+  `BAD_DATA_PLANE_PORT` instead of a silent move.
+- The port travels with the service start, so a **live** plane is moved on its
+  own and the control plane keeps serving — no `PORT_CHANGE_RESTART_REQUIRED`
+  here, because a change really is possible.
+- `DATA_PLANE_BIND_FAILED` names a held port from `super.error`'s `BIND_FAILED`
+  prefix, carries the platform token sanitised to a class name, and offers
+  `CHANGE_DATA_PLANE_PORT` instead of a restart that fails identically.
+- The boot recipe is the host's: receiver + `RECEIVE_BOOT_COMPLETED` in the host
+  manifest, `GromEmbed.setStartOnBoot` at run time, and `tools/check-embed`
+  builds that recipe so it cannot drift into something that does not merge.
+
+Gate: `tools/run-gates` **14/14**, policy **88/88** (#86–#88), lint 0/0.
+
+Not closed: a host still cannot opt out of the mesh permissions it does not use
+(the `core`/`mesh` split is not built), there are still no instrumentation tests,
+and nothing here was measured on a physical phone (B2).

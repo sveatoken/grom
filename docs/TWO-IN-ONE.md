@@ -384,6 +384,54 @@ when {
 A port conflict is a **fact**, not a bug: `PORT_IN_USE` also appears as
 `lastError` in the status if a bind is refused for any other reason.
 
+#### The data plane port (D113)
+
+The control port was only half the problem. The **public data plane** defaults
+to 47002 for the standalone app and for every host, so two embedded servers —
+or a host beside an installed Grom — still could not both bind it, even with
+different control ports. Ask for one the same way:
+
+```kotlin
+val result = GromEmbed.start(context, GromEmbed.Options(
+    projectId = "my-wallet", projectTitle = "My Wallet",
+    controlPort = GromEmbed.AUTO_PORT,     // 47100..47199
+    dataPlanePort = GromEmbed.AUTO_PORT    // 47003..47099, remembered
+))
+if (result.requested) {
+    show(result.port, result.dataPlanePort)   // both chosen ports, as measurements
+}
+```
+
+* the automatic band is `47003..47099` — **below** the control band and **above**
+  the standalone default, so an automatic choice cannot collide with either;
+* a remembered port is reused while it is still free, so a tunnel target, a hub
+  entry or a paired server keeps working;
+* `null` (the default) keeps the stored choice and **cannot refuse a start** — a
+  host that never opted in behaves exactly as before, and a port that turns out
+  to be taken then surfaces as `DATA_PLANE_BIND_FAILED` in `health`;
+* a taken or clashing port is named (`PORT_IN_USE`, `PORT_CONFLICT`) before the
+  service is asked to start, and nothing is written;
+* the probe runs on the address the plane will **really** bind (a LAN plane is
+  probed on its LAN address, because a listener there does not block loopback);
+* the choice is applied to a **running** plane too: the port travels with the
+  service start, so the data plane rebinds on its own and the control plane
+  keeps serving (`PORT_CHANGE_RESTART_REQUIRED` is a control-plane rule only).
+
+`GromEmbed.dataPlanePort(context)` reads the saved value and
+`GromEmbed.setDataPlanePort(context, port)` stores one without starting; both
+refuse a port the configuration contract would refuse.
+
+**When it fails anyway**, the Doctor names the port, not the symptom:
+
+```kotlin
+GromEmbed.health(context) { health ->
+    health.advice.firstOrNull { it.code == EmbedHealth.DATA_PLANE_BIND_FAILED }?.let {
+        // it.detail is the platform token, e.g. "BindException"
+        showPortPicker()      // NOT a restart: the same port fails identically
+    }
+}
+```
+
 ### 3.4 Start from a visible Activity
 
 ```kotlin
@@ -399,11 +447,56 @@ returns `requested = false` with `FOREGROUND_START_NOT_ALLOWED` (or
 should not be made from that position at all.
 
 **Boot.** The engine does not start itself on boot — that is a visible decision
-the host owns. A host that wants it declares `RECEIVE_BOOT_COMPLETED` and its own
-receiver, checks the operator's opt-in setting, and calls `start`. On Android
-12+ a boot-started foreground service needs an allowed exemption; the standalone
-`server29` flavour documents its path in `docs/RUNTIME.md`, and the same
-constraints apply to you.
+the host owns. On Android 12+ a boot-started foreground service needs an allowed
+exemption; the standalone `server29` flavour documents its path in
+`docs/RUNTIME.md`, and the same constraints apply to you.
+
+### 3.4.1 Start after a reboot: the receiver the host must declare (D113)
+
+The engine cannot declare this for you. A library manifest may not add a
+component the host did not ask for, and coming back after a reboot is the
+operator's decision, not the library's — so the host does two things, and the
+server starts again only if **both** are present.
+
+**1. The receiver, in the host's own `AndroidManifest.xml`.** The class lives in
+the engine, the declaration lives in the host:
+
+```xml
+<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+<application …>
+    <receiver
+        android:name="app.grom.server.service.BootReceiver"
+        android:enabled="true"
+        android:exported="true">
+        <intent-filter>
+            <action android:name="android.intent.action.BOOT_COMPLETED" />
+            <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+        </intent-filter>
+    </receiver>
+</application>
+```
+
+`exported="true"` is required: `BOOT_COMPLETED` is delivered by the system, not
+by your app. Both actions are system-protected broadcasts, so no other app can
+fake them.
+
+**2. The operator's opt-in, at run time:**
+
+```kotlin
+if (GromEmbed.consentRecord(this) != null) GromEmbed.setStartOnBoot(this, true)
+```
+
+`GromEmbed.startOnBoot(context)` reads it back (default `false`). A receiver
+without the flag does nothing — `BootReceiver` logs *"boot: start-on-boot
+disabled"* and returns — and the flag without the receiver never runs. Neither
+half is inferred from the other; that is why a host that skips this section sees
+a server that is correctly stopped after a restart rather than a mysterious one.
+
+Quarantine is honoured by the service, not the receiver: a reboot never clears a
+crash loop. The acknowledgement is one line in `tools/check-embed`, which builds
+a host with this exact manifest and asserts the merged result carries the
+receiver and the permission.
 
 **Stop.** `GromEmbed.stop(context)` stops the service and the heartbeat; state
 stays on disk.
@@ -488,7 +581,7 @@ rather than re-prompting on every launch.
 | Identity | The embedded server has its **own** `nodeId`, derived from a seed sealed by the **host's** Keystore entry. It is not the standalone app's identity. |
 | Updates | The engine and the runtime ship with the host, so they update when the host updates. There is no separate Grom channel. |
 | Uninstall | Uninstalling the host removes the embedded server and its data. The standalone Grom, if installed, is unaffected. |
-| Size | +~38 MB APK with the runtime. Without it the engine, its dependencies and the agent script add **~5.6 MB** to a host APK (measured on the debug host that `tools/check-embed` builds; debug builds are not shrunk, so a release host is at or below that). |
+| Size | +~38 MB APK with the runtime. Without it the engine, its dependencies and the agent script add **~5.6 MB** to a host APK (5,580,664 bytes on the debug host that `tools/check-embed` builds; debug builds are not shrunk, so a release host is at or below that). |
 | Permissions | The merged manifest is the union. Check it once; a permission your host adds is a capability the server process also holds. |
 | Background | The same Doze/vendor-kill constraints as the standalone app. The host must expose the exemption and the boot opt-in. |
 
@@ -521,7 +614,7 @@ An operator may have both. The rules follow from the code:
 | Tokens | Separate. Rotating one does not affect the other. |
 | Node identity | Separate `nodeId`s, separate peer stores. Pair them if you want them to see each other (`Devices`, D70–D75). |
 | Control port | **Must differ** (D85). Use 47101+ for the embedded one. |
-| Public data plane | Separate ports (47002 by default) and separate credentials. Only one may take a given port. |
+| Public data plane | Separate ports and separate credentials. The default is 47002 for both, so the embedded one should pass `dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT` (`47003..47099`, remembered); only one may take a given port, and the second gets `PORT_IN_USE` or `DATA_PLANE_BIND_FAILED` — never a silent move (D113). |
 | SSH tunnels | Separate saved targets; the forward-port uniqueness rule is per app (C0). Give each its own port on the VPS. |
 | Uninstall | Removing one leaves the other running and intact. |
 
@@ -539,6 +632,10 @@ with its own scopes. Both can be paired into the same roster.
 | `CONSENT_OUTDATED` | The host declared a notice version the operator never saw | Show the notice again, then `recordConsent(context, noticeVersion)`. |
 | `PORT_IN_USE` | 47001 (or your chosen port) is held — usually the standalone Grom | Use `Options.controlPort = GromEmbed.AUTO_PORT`, or pick another port. |
 | `BAD_CONTROL_PORT` | Outside `1..65535` | Use a real port, or `AUTO_PORT`. |
+| `PORT_CONFLICT` | The data plane was given the control plane's port | Use `dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT`. |
+| `BAD_DATA_PLANE_PORT` | The data plane port is outside `1..65535` | Use a real port, or `DATA_PLANE_AUTO_PORT`. |
+| `DATA_PLANE_BIND_FAILED` in `health` | Switched on, but its port is held (often the standalone Grom on 47002) | Offer a port change; **do not** offer a restart — it fails identically. |
+| Nothing runs after a reboot | Either the host's `BootReceiver` is missing, or `setStartOnBoot` was never called | Follow §3.4.1: both halves are required. |
 | `PORT_CHANGE_RESTART_REQUIRED` | Port changed while the server runs | `GromEmbed.stop`, then `start`. |
 | `FOREGROUND_START_NOT_ALLOWED` | Started from the background (Android 12+) | Start from a visible Activity and offer a retry button. |
 | `START_REFUSED` | The platform refused the start for another reason | `result.detail` names the exception class; read the Doctor. |
@@ -558,6 +655,8 @@ with its own scopes. Both can be paired into the same roster.
 - [ ] `jniLibs` populated **or** a deliberate decision to run without the agent.
 - [ ] `jniLibs.useLegacyPackaging = true` in the host app (only if you ship it).
 - [ ] `controlPort = GromEmbed.AUTO_PORT` (or an explicit `47101`, not `47001`).
+- [ ] `dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT` if this app may sit beside
+      an installed Grom — otherwise both want 47002 (D113).
 - [ ] Consent screen → `recordConsent(context, noticeVersion)` → `start` from an
       Activity, with `Options.noticeVersion` set to the same version.
 - [ ] UI renders `GromEmbed.health` (`state`, `headline`, `advice`) instead of
@@ -565,6 +664,9 @@ with its own scopes. Both can be paired into the same roster.
 - [ ] Public data plane stays **off** until the operator turns it on; configured
       only through `superSaveConfig` (API 9, checked with `apiVersion() >= 9`).
 - [ ] Battery exemption offered with Android's own dialog; boot opt-in explained.
+- [ ] Boot: the `BootReceiver` declaration (§3.4.1) **and**
+      `GromEmbed.setStartOnBoot(context, true)`. One without the other is silent.
+- [ ] `DATA_PLANE_BIND_FAILED` renders a **port** chooser, not a restart button.
 - [ ] Merged manifest reviewed.
 - [ ] The operator has been told: no uptime guarantee, no cloud account, no
       shared disk, and what "pair a device" means if you expose one.
@@ -587,6 +689,8 @@ documented here first (`tools/test-policy` #54 fails if this table drifts).
 | `PORT_IN_USE` | the resolved port is held | `EmbedAction.RETRY` with `AUTO_PORT` |
 | `BAD_CONTROL_PORT` | outside `1..65535` | `EmbedAction.RETRY` |
 | `PORT_CHANGE_RESTART_REQUIRED` | a running listener cannot move (D85) | `EmbedAction.RESTART_SERVER` |
+| `PORT_CONFLICT` | the data plane was given the control plane's port (D113) | `EmbedAction.CHANGE_DATA_PLANE_PORT` |
+| `BAD_DATA_PLANE_PORT` | the data plane port is outside `1..65535` (D113) | `EmbedAction.CHANGE_DATA_PLANE_PORT` |
 | `FOREGROUND_START_NOT_ALLOWED` | Android 12+ refused a background start | `EmbedAction.RETRY` from a visible Activity |
 | `START_REFUSED` | anything else; `result.detail` has the class name | `EmbedAction.RETRY` |
 
@@ -618,12 +722,22 @@ A process whose status document names a state these rules do not recognise
 | `NOTIFICATIONS_OFF` | `OPEN_NOTIFICATION_SETTINGS` |
 | `BACKGROUND_RESTRICTED`, `STORAGE_LOW` | `OPEN_APP_SETTINGS` |
 | `PROCESS_STOPPED`, `PROCESS_STOPPED_UNCLEAN`, `PROCESS_QUARANTINED`, `AGENT_CRASHING`, `DATA_PLANE_NOT_RUNNING` | `RESTART_SERVER` |
+| `DATA_PLANE_BIND_FAILED` | `CHANGE_DATA_PLANE_PORT` — **not** a restart (D113) |
 | `EXIT_CRASH`, `EXIT_CRASH_NATIVE`, `EXIT_ANR`, `EXIT_UNRECORDED` | `RESTART_SERVER` |
 | `PROCESS_NO_RUNTIME`, `BRIDGE_NOT_CONNECTED`, anything new | `NONE` (nothing a button can fix) |
 
 Only a `BAD` row produces advice. A `NOTICE` — `DATA_PLANE_OFF`, `BRIDGE_NONE` —
 is a decision the operator made, and nagging about it would teach them to ignore
 the screen.
+
+`DATA_PLANE_BIND_FAILED` is the one code whose advice is neither a system page
+nor a restart: the port is held, so the only thing that clears it is another
+port. Its `EmbedAdvice.detail` carries the platform token
+(`BindException`, sanitised to `[A-Za-z0-9_.$]`, at most 40 characters) so a
+host can show *"the port is already used (BindException)"* without parsing an
+exception message. `EmbedAction.CHANGE_DATA_PLANE_PORT` has **no** platform
+screen: `EmbedSettings.intentFor` returns `null` for it and the host draws its
+own control.
 
 ---
 
@@ -640,6 +754,9 @@ the screen.
 | the embed layer stays pure and honest | `EmbedHealthTest`, `EmbedConsentTest`, `GromEmbedStartCodeTest`, `tools/test-policy` #52 |
 | consent covers specific notice text (D88) | `EmbedConsentTest`, `tools/test-policy` #53 |
 | an automatic port is resolved, persisted and returned (D89) | `ControlPortResolveTest`, `tools/test-policy` #53 |
+| the data plane port is choosable, auto, and never silently replaced (D113) | `DataPlanePortResolveTest`, `tools/test-policy` #86 |
+| a held data plane port is named, and its advice is a port change (D113) | `DoctorRulesTest`, `EmbedHealthTest`, `DoctorFacadeTest`, `tools/test-policy` #87 |
+| the boot recipe is declared by the host and does nothing without the opt-in (D113) | `tools/check-embed` (builds a host with the receiver and asserts the merged manifest), `tools/test-policy` #88 |
 | every code in §9 is documented | `tools/test-policy` #54 |
 | a health check never starts the server | `GromClient.bind(createIfMissing = false)`, `GromEmbedStartCodeTest` |
 | advice opens the right system page | `EmbedSettingsTest` |

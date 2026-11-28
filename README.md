@@ -63,7 +63,7 @@ second process (D58).
 | Devices on a device | **open** — pairing has never been exercised between two physical phones |
 | Doctor (why Android stops the server) | **delivered in code** — measured checks, honest `unknown`, run marker, API 8, three booleans in `/v1/status` (D80–D84) |
 | Doctor on a device | **open** — no physical phone has been measured |
-| "2 in 1" (host app ships Grom) | **delivered in code** — host-chosen or automatic control port, versioned consent, host-readable health, host-configured data plane (API 9), a ~1.6 MB release peripheral build (2.2 MB debug); guide in `docs/TWO-IN-ONE.md` (D85–D90) |
+| "2 in 1" (host app ships Grom) | **delivered in code** — host-chosen or automatic ports on **both** planes, versioned consent, host-readable health, host-configured data plane (API 9), a measured 5.58 MB host APK without the runtime, and the host-side boot recipe; guide in `docs/TWO-IN-ONE.md` (D85–D90, D112–D113) |
 | Client connect (S6) | **delivered in code** — `GET /grom/v1/connect`, `services.read`/`services.call` with per-op allow-lists, a dependency-free Kotlin client and a compiled example (D91–D93) |
 | AI gateway | **delivered in code** — one local AI API over your own keys: OpenAI/Anthropic/Gemini protocols, seven vendor presets plus any custom endpoint, a sealed-key store, a model catalogue, OpenAI- and Anthropic-compatible routes with streaming, `ai.read`/`ai.chat` scopes, API 10; guide in `docs/AI.md`, contract in `docs/specs/S7-ai-gateway.md` (D94–D97) |
 | AI gateway against a live provider | **open** — every shape is proven against a real loopback provider and fakes; a live vendor call needs the operator's own key (`GROM_AI_LIVE_*`) |

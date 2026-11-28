@@ -2078,3 +2078,90 @@ Three things changed so that it can be:
 (built and tested in `tools/run-gates` and CI), `tools/test-policy` #83 (the
 module-relative path and the gate's existence), #84 (the example is wired into
 the gate, the test-report check and CI), #85 (no library-side packaging block).
+
+## D113 — a phone holds two embedded servers: the data plane port, a named bind failure, and the boot recipe the host owns
+
+D85/D89 made the **control** port choosable, and that was read as "two Groms can
+now share a phone". They could not. The public data plane defaults to **47002 for
+the standalone app and for every embedding host**, and there was no option to
+change it: the second server bound its control port successfully, reported
+`running: true`, and its data plane never listened. Worse, the Doctor then said
+`DATA_PLANE_NOT_RUNNING` with the advice *restart the server* — advice that fails
+identically every time, because the port is held by another application. A green
+lamp that lies is the rule this project already has; this was the same lie facing
+the other way, a **red** lamp pointing at a button that cannot work.
+
+Three changes, one decision, because they are three halves of one sentence: *two
+embedded servers must be able to coexist, and when they cannot, the screen must
+say why.*
+
+**1. `DataPlanePort` — the same decision as the control port, one plane over.**
+`GromEmbed.Options.dataPlanePort`, with the same semantics:
+`null` keeps the saved choice and **cannot refuse a start** (so every existing
+host keeps its behaviour); `AUTO_PORT` (`0`) picks from a remembered or first
+free port in **47003..47099**; a specific number is used exactly. The band is
+deliberately *below* the control band (`47100..47199`) and *above* the standalone
+default, so two automatic choices cannot collide by construction. A taken port is
+`PORT_IN_USE`, a clash with the control plane is `PORT_CONFLICT`, an impossible
+value is `BAD_DATA_PLANE_PORT`, and a full band is a refusal — never a fallback
+to something that happens to work.
+
+Two details are not obvious and are both tested:
+
+* **the probe runs on the address the plane will really bind.** A LAN plane holds
+  `192.168.x.y:47002`, which does *not* block a loopback bind; probing loopback
+  would call that port free and hand the host a start that must fail.
+* **the port travels with the service start**, not only in the configuration file.
+  `startForegroundService` on a service that is already running delivers
+  `onStartCommand`, so `ServerRuntime.applyDataPlanePort` moves a **live** plane
+  on its own — writing the file alone would leave a listener on the old port
+  while the file described the new one, which is precisely the silent divergence
+  the port rules exist to prevent. This is why there is no
+  `PORT_CHANGE_RESTART_REQUIRED` on this plane: the data plane is reloaded
+  independently, so a real change is possible, and reporting "restart needed"
+  when a change works is its own small lie.
+
+**2. `DATA_PLANE_BIND_FAILED` — "not listening" has two causes and they need
+opposite advice.** `SuperServerHost` already recorded
+`BIND_FAILED: <ExceptionClass>` in `super.error`; nothing read it, so the Doctor
+matched only `enabled`/`running` and produced the restart advice. The rule now
+reads **the prefix and nothing else** (`DoctorRules.bindFailureDetail`), so a
+refused policy (`CREDENTIAL_REQUIRED`, `PUBLIC_NOT_ACKNOWLEDGED`) can never be
+mistaken for a held port. The platform token travels as
+`DoctorCheck.detail`/`EmbedAdvice.detail`, sanitised to `[A-Za-z0-9_.$]` and
+capped at 40 characters — a class name may reach a screen; an exception *message*
+(which can carry a path or an address) may not. The action is
+`EmbedAction.CHANGE_DATA_PLANE_PORT`, which has **no** platform screen:
+`EmbedSettings.intentFor` returns `null` for it and the host draws its own
+control. Restarting stays the advice for a plane that stopped for any other
+reason, because there a restart really is the fix.
+
+**3. The boot recipe belongs to the host, and it has two halves.** The engine
+cannot declare a boot receiver for its consumer: a library manifest may not add a
+component the host did not ask for, and coming back after a reboot is the
+operator's decision. The host declares
+`app.grom.server.service.BootReceiver` for `BOOT_COMPLETED` +
+`LOCKED_BOOT_COMPLETED` with `RECEIVE_BOOT_COMPLETED`, **and** calls
+`GromEmbed.setStartOnBoot(context, true)`. Neither half is inferred from the
+other: a receiver without the opt-in logs *"boot: start-on-boot disabled"* and
+returns, and the opt-in without the receiver never runs. Quarantine is still
+honoured by the service, so a reboot never clears a crash loop.
+`tools/check-embed` builds this exact recipe and asserts the merged manifest
+carries the receiver and the permission, because the failure mode is a server
+that is silently not started after a reboot — invisible in every unit test.
+
+*Deliberately not done:* a `dataPlanePort` that could move a **running** listener
+without going through the service start (two writers, two truths); inferring the
+boot opt-in from the presence of a receiver (a component in a manifest is not a
+consent); and mapping `DATA_PLANE_BIND_FAILED` onto `RESTART_SERVER` as a
+fallback for hosts that do not know the new action — a host that has not been
+taught the new action should offer nothing, which is the honest answer.
+
+*Enforced by:* `DataPlanePortResolveTest` (the whole matrix, the band's
+disjointness, a real socket for the probe), `DoctorRulesTest` (the prefix
+contract, the sanitised token, the other-cause branch), `DoctorFacadeTest`
+(`super.error` reaches the facts verbatim), `EmbedHealthTest` (the action, the
+detail, the priority), `EmbedSettingsTest` (no platform screen for the new
+action), `examples/embedded` (a compiled caller of both new ports),
+`tools/check-embed` (the boot recipe merges), `tools/test-policy` #86–#88,
+`docs/TWO-IN-ONE.md` §2.2, §3.3, §3.4.1, §9.
