@@ -54,7 +54,10 @@ check "no shell is used to launch" \
 # five result files, and the gate still said "JVM tests: OK". The property is
 # read by engine/build.gradle.kts.
 echo "  ..   running JVM tests"
-if gradle -q :engine:testDebugUnitTest \
+# D115: `:engine` has a `profile` flavour dimension, so the test task names the
+# variant. `mesh` is the one the gate runs — the two profiles differ only in a
+# manifest, and the unit tests read no manifest.
+if gradle -q :engine:testMeshDebugUnitTest \
     --tests 'app.grom.server.agent.*' \
     --tests 'app.grom.server.core.AgentConfigTest' \
     --rerun \

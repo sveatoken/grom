@@ -68,8 +68,10 @@ jobs:
 
       - name: JVM tests (engine, sdk, both examples and both flavours)
         run: |
+          # D115: `:engine` has a `profile` flavour dimension; `mesh` is the
+          # variant the gates and CI run (the two differ only in a manifest).
           gradle --no-daemon --stacktrace \
-            :engine:testDebugUnitTest \
+            :engine:testMeshDebugUnitTest \
             :sdk:testDebugUnitTest \
             :examples:connect:testDebugUnitTest \
             :examples:embedded:testDebugUnitTest \

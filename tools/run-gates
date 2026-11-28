@@ -58,7 +58,7 @@ jvm_tests() {
     examples/connect/build/test-results examples/embedded/build/test-results \
     app/build/test-results
   gradle_run \
-    :engine:testDebugUnitTest \
+    :engine:testMeshDebugUnitTest \
     :sdk:testDebugUnitTest \
     :examples:connect:testDebugUnitTest \
     :examples:embedded:testDebugUnitTest \

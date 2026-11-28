@@ -17,6 +17,7 @@ AIDL="sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl"
 MANIFEST_MAIN="app/src/main/AndroidManifest.xml"
 MANIFEST_SERVER="app/src/server29/AndroidManifest.xml"
 MANIFEST_ENGINE="engine/src/main/AndroidManifest.xml"
+MANIFEST_MESH="engine/src/mesh/AndroidManifest.xml"
 FAIL=0
 PASS=0
 
@@ -439,9 +440,11 @@ check "bluetooth classic is secure rfcomm over the shared wire codec" \
 
 # 71. the mesh's permissions stay inside the agreed budget: nearby devices only,
 #     no background location, no microphone, no phone state. Both radio
-#     features are optional so a phone without them still installs.
+#     features are optional so a phone without them still installs. Since D115
+#     the budget is spent in the `mesh` profile only, and the scan below covers
+#     both files — a core host must not inherit any of it.
 check "mesh permissions stay inside the agreed budget" \
-  bash -c "grep -q 'BLUETOOTH_SCAN' $MANIFEST_ENGINE && grep -q 'neverForLocation' $MANIFEST_ENGINE && grep -q 'NEARBY_WIFI_DEVICES' $MANIFEST_ENGINE && grep -q 'android.hardware.bluetooth_le\" android:required=\"false\"' $MANIFEST_ENGINE && grep -q 'android.hardware.wifi.direct\" android:required=\"false\"' $MANIFEST_ENGINE && ! grep -rqE 'ACCESS_BACKGROUND_LOCATION|RECORD_AUDIO|READ_PHONE_STATE|QUERY_ALL_PACKAGES' $MANIFEST_ENGINE"
+  bash -c "grep -q 'BLUETOOTH_SCAN' $MANIFEST_MESH && grep -q 'neverForLocation' $MANIFEST_MESH && grep -q 'NEARBY_WIFI_DEVICES' $MANIFEST_MESH && grep -q 'android.hardware.bluetooth_le\" android:required=\"false\"' $MANIFEST_MESH && grep -q 'android.hardware.wifi.direct\" android:required=\"false\"' $MANIFEST_MESH && ! grep -rqE 'ACCESS_BACKGROUND_LOCATION|RECORD_AUDIO|READ_PHONE_STATE|QUERY_ALL_PACKAGES' $MANIFEST_ENGINE $MANIFEST_MESH"
 
 # 72. the server-network screen is a pure model (D30) and every stable code it
 #     can show is documented for the operator (D99-D103).
@@ -591,6 +594,41 @@ check "a network change rebinds only a serving plane on a vanished address" \
 #     a port picker here would be D113's mistake in reverse.
 check "a running plane on a vanished address is named, and its advice is a restart" \
   bash -c "grep -q 'const val DATA_PLANE_ADDRESS_STALE' $MAIN/doctor/DoctorRules.kt && grep -q 'facts.dataPlaneStale == true' $MAIN/doctor/DoctorRules.kt && grep -q 'val dataPlaneStale: Boolean? = null' $MAIN/doctor/DoctorFacts.kt && grep -q 'dataPlaneStale = (superBlock' $MAIN/doctor/DoctorFacade.kt && grep -q 'const val DATA_PLANE_ADDRESS_STALE: String = DoctorRules.DATA_PLANE_ADDRESS_STALE' $MAIN/embed/EmbedHealth.kt && grep -q 'DATA_PLANE_ADDRESS_STALE,' $MAIN/embed/EmbedHealth.kt && ! grep -q 'DATA_PLANE_ADDRESS_STALE -> EmbedAction.CHANGE_DATA_PLANE_PORT' $MAIN/embed/EmbedHealth.kt && grep -q 'a running plane on an address that left the device is not green' engine/src/test/java/app/grom/server/doctor/DoctorRulesTest.kt && grep -q 'DATA_PLANE_ADDRESS_STALE' $APP_MAIN/ui/DoctorModel.kt && grep -q 'doctor_code_data_plane_address_stale' app/src/main/res/values/strings.xml && grep -q 'val superStale = superBlock' $APP_MAIN/ui/DashboardModel.kt && grep -q 'superStale -> Lamp.OFF' $APP_MAIN/ui/DashboardModel.kt && grep -q 'a running plane on an address the phone lost is red, not green' app/src/test/java/app/grom/server/ui/DashboardModelTest.kt && grep -q 'DATA_PLANE_ADDRESS_STALE' docs/DOCTOR.md && grep -q 'DATA_PLANE_ADDRESS_STALE' docs/TWO-IN-ONE.md"
+
+
+# 92. A library manifest merges into every consumer, so the server network's ten
+#     radio permissions used to reach a host that wanted only a small server
+#     (D115). They now live in the `mesh` profile and only there: the `core`
+#     manifest carries the service and diagnostic permissions, the flavour
+#     dimension is declared, and every in-repo consumer states its choice. There
+#     is no default on purpose — forgetting is a build error, not a wider list.
+check "the radio permissions live in the mesh profile and every consumer chooses" \
+  bash -c "grep -q 'flavorDimensions += \"profile\"' engine/build.gradle.kts && grep -q 'create(\"core\") { dimension = \"profile\" }' engine/build.gradle.kts && grep -q 'create(\"mesh\") { dimension = \"profile\" }' engine/build.gradle.kts && ! grep -qE 'BLUETOOTH|NEARBY_WIFI_DEVICES|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|ACCESS_WIFI_STATE|CHANGE_WIFI_STATE|bluetooth_le|wifi.direct' $MANIFEST_ENGINE && grep -q 'BLUETOOTH_SCAN' engine/src/mesh/AndroidManifest.xml && grep -q 'NEARBY_WIFI_DEVICES' engine/src/mesh/AndroidManifest.xml && grep -q 'ACCESS_FINE_LOCATION' engine/src/mesh/AndroidManifest.xml && grep -q 'android.hardware.bluetooth_le' engine/src/mesh/AndroidManifest.xml && grep -q 'missingDimensionStrategy(\"profile\", \"core\")' examples/embedded/build.gradle.kts && grep -q 'missingDimensionStrategy(\"profile\", \"mesh\")' app/build.gradle.kts"
+
+# 93. A radio the build never declared is a third state, not a missing grant
+#     (D115). `checkSelfPermission` answers DENIED for an undeclared permission,
+#     so without this the screen asked forever for a permission Android refuses
+#     instantly. The decision is pure Kotlin, the declaration is the authority,
+#     an unreadable package claims nothing, and an absent radio outranks the
+#     switch, the system radio and the recorded error in the row.
+check "an absent radio is named, never offered as a permission request" \
+  bash -c "grep -q 'object MeshProfile' $MAIN/mesh/MeshProfile.kt && grep -q 'enum class Presence' $MAIN/mesh/MeshProfile.kt && grep -q 'NOT_IN_BUILD' $MAIN/mesh/MeshProfile.kt && grep -q 'return Presence.NOT_IN_BUILD' $MAIN/mesh/MeshProfile.kt && grep -q 'if (declared == null) return Mode.UNKNOWN' $MAIN/mesh/MeshProfile.kt && ! grep -q '^import android\.' $MAIN/mesh/MeshProfile.kt && grep -q 'fun notInBuild(): List<String> = emptyList()' $MAIN/mesh/MeshRadio.kt && grep -q 'lastError = MeshProfile.NOT_IN_BUILD_ERROR' $MAIN/mesh/android/AndroidMeshRadios.kt && grep -q 'AndroidMeshPermissions.declared(context)' $MAIN/mesh/android/AndroidMeshRadios.kt && grep -q '\"notInBuild\" to radio.notInBuild()' $MAIN/mesh/MeshService.kt && grep -q '\"profile\" to MeshProfile.wireName' $MAIN/mesh/MeshService.kt"
+
+# 94. The host's screen must say it (D115). A switch for a radio that is not in
+#     the build controls nothing, and a row that reads "needs a permission" for
+#     something no dialog can grant is the same lie in words. The per-radio fact
+#     wins the `when`, the switch disappears, and the headline explains the whole
+#     list. Every string has to exist, because the code names it.
+check "the screen states an absent radio instead of asking for it" \
+  bash -c "grep -q 'val notInBuild: List<String> = emptyList()' $APP_MAIN/ui/MeshModel.kt && grep -q 'fun bluetoothAbsent()' $APP_MAIN/ui/MeshModel.kt && grep -q 'notInBuild = strings(radio\[\"notInBuild\"\])' $APP_MAIN/ui/MeshModel.kt && grep -q 'radio.notInBuild.isNotEmpty() -> getString' $APP_MAIN/GromActivity.kt && grep -q 'meshBluetoothButton.visibility = if (absent) View.GONE else View.VISIBLE' $APP_MAIN/GromActivity.kt && grep -q 'screen.profile == \"core\"' $APP_MAIN/GromActivity.kt && grep -q 'mesh_radio_not_in_build' app/src/main/res/values/strings.xml && grep -q 'mesh_profile_core' app/src/main/res/values/strings.xml && grep -q 'mesh_bluetooth_not_in_build' app/src/main/res/values/strings.xml && grep -q 'NOT_IN_BUILD' engine/src/test/java/app/grom/server/mesh/MeshProfileTest.kt && grep -q 'a radio this build never declared is named as absent' engine/src/test/java/app/grom/server/mesh/MeshServiceTest.kt"
+
+# 95. The difference between the profiles is a manifest, so the gate measures a
+#     manifest (D115): it builds a core host *and* merges a mesh host, then
+#     asserts both directions. A core host that quietly kept Bluetooth would be
+#     invisible from inside Grom's own build — which is how the defect survived
+#     until the split was proposed.
+check "check-embed builds both profiles and reads both merged manifests" \
+  bash -c "grep -q 'hostmesh' tools/check-embed && grep -q 'missingDimensionStrategy(\"profile\", \"core\")' tools/check-embed && grep -q 'missingDimensionStrategy(\"profile\", \"mesh\")' tools/check-embed && grep -q 'the core host declares no Bluetooth permission' tools/check-embed && grep -q 'the mesh host still declares the radios' tools/check-embed && grep -q 'MERGED_CORE' tools/check-embed && grep -q 'MERGED_MESH' tools/check-embed && grep -q '3.1.1 The profile' docs/TWO-IN-ONE.md && grep -q 'Choose a profile' docs/EMBEDDING.md && grep -q 'MESH_NOT_IN_BUILD' docs/MESH.md"
 
 echo
 TOTAL=$((PASS + FAIL))

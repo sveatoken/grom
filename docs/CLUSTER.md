@@ -167,9 +167,9 @@ signature-gated Binder, which the operator's own app already controls.
 ## 9. Testing
 
 ```
-./gradlew :engine:testDebugUnitTest --tests 'app.grom.server.cluster.*'
-./gradlew :engine:testDebugUnitTest --tests 'app.grom.server.superserver.ClusterRouterTest'
-./gradlew :engine:testDebugUnitTest --tests 'app.grom.server.superserver.SuperAuthPrincipalTest'
+./gradlew :engine:testMeshDebugUnitTest --tests 'app.grom.server.cluster.*'
+./gradlew :engine:testMeshDebugUnitTest --tests 'app.grom.server.superserver.ClusterRouterTest'
+./gradlew :engine:testMeshDebugUnitTest --tests 'app.grom.server.superserver.SuperAuthPrincipalTest'
 ./gradlew :app:testServer29DebugUnitTest --tests 'app.grom.server.ui.FleetModelTest'
 ```
 

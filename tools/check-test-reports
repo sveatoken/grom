@@ -5,7 +5,7 @@
 # **deletes the whole results directory** at the start of a test run, so that
 # directory is an honest record of the last execution. It is also how a full
 # suite can look green after running almost nothing: `tools/test-agent` runs
-# `:engine:testDebugUnitTest --tests 'app.grom.server.agent.*'`, which writes
+# `:engine:testMeshDebugUnitTest --tests 'app.grom.server.agent.*'`, which writes
 # five result files for 92 test classes — into the same directory the previous,
 # complete run had filled. The gate then said "JVM tests: OK" while 43 of 838
 # tests had run, and every later inspection of the reports agreed with the lie.
@@ -69,7 +69,7 @@ module() {
 }
 
 echo "== check-test-reports =="
-module engine/src/test engine/build/test-results/testDebugUnitTest
+module engine/src/test engine/build/test-results/testMeshDebugUnitTest
 module sdk/src/test sdk/build/test-results/testDebugUnitTest
 module examples/connect/src/test examples/connect/build/test-results/testDebugUnitTest
 module examples/embedded/src/test examples/embedded/build/test-results/testDebugUnitTest
