@@ -1857,6 +1857,9 @@ class GromActivity : Activity() {
                 append(radio.available).append(':').append(radio.platformOn).append(':')
                 append(radio.error).append(':')
                 append(radio.missingPermissions.size).append('|')
+                // D115: part of the signature, so a build that loses a radio
+                // redraws the row instead of keeping a stale "ready".
+                append(radio.notInBuild.size).append('|')
             }
             for (server in screen.servers) {
                 append(server.nodeId).append(':').append(server.state).append(':')
@@ -1884,22 +1887,31 @@ class GromActivity : Activity() {
         // not (D109). A radio the operator switched off is stated as a fact, not
         // as a failure, and the system page is offered rather than opened.
         if (::meshBluetoothText.isInitialized) {
-            val systemOff = screen.bluetooth && screen.bluetoothOn == false
-            meshBluetoothText.text = buildString {
-                append(
-                    getString(
-                        if (screen.bluetooth) R.string.mesh_bluetooth_on
-                        else R.string.mesh_bluetooth_off
+            // D115: in a core-profile build the Bluetooth switch controls
+            // nothing, because no Bluetooth permission is declared. Stating the
+            // fact beats a switch that flips a setting with no radio behind it.
+            val absent = screen.bluetoothAbsent()
+            val systemOff = !absent && screen.bluetooth && screen.bluetoothOn == false
+            meshBluetoothText.text = if (absent) {
+                getString(R.string.mesh_bluetooth_not_in_build)
+            } else {
+                buildString {
+                    append(
+                        getString(
+                            if (screen.bluetooth) R.string.mesh_bluetooth_on
+                            else R.string.mesh_bluetooth_off
+                        )
                     )
-                )
-                if (systemOff) {
-                    append("\n").append(getString(R.string.mesh_bluetooth_system_off))
+                    if (systemOff) {
+                        append("\n").append(getString(R.string.mesh_bluetooth_system_off))
+                    }
                 }
             }
             meshBluetoothButton.text = getString(
                 if (screen.bluetooth) R.string.mesh_bluetooth_disable
                 else R.string.mesh_bluetooth_enable
             )
+            meshBluetoothButton.visibility = if (absent) View.GONE else View.VISIBLE
             if (::meshBluetoothSettingsButton.isInitialized) {
                 meshBluetoothSettingsButton.visibility =
                     if (systemOff) View.VISIBLE else View.GONE
@@ -1910,11 +1922,23 @@ class GromActivity : Activity() {
             if (screen.needsDataPlane()) {
                 append(getString(R.string.mesh_data_plane_off)).append("\n")
             }
+            // D115: the headline for a build with no radios at all. It goes first
+            // because it explains every row below it.
+            if (screen.profile == "core") {
+                append(getString(R.string.mesh_profile_core)).append("\n")
+            }
             for (radio in screen.radios) {
                 if (isNotEmpty()) append("\n")
                 append(getString(MeshModel.transportRes(radio.transport))).append(": ")
                 append(
                     when {
+                        // D115: a radio this build never declared outranks every
+                        // other state. Our own switch, the system radio and a
+                        // permission dialog are all irrelevant to a radio that
+                        // is not in the app.
+                        radio.notInBuild.isNotEmpty() -> getString(
+                            R.string.mesh_radio_not_in_build
+                        )
                         // Left out by the Bluetooth switch: not an error, and
                         // not "ready" either.
                         !radio.inUse -> getString(R.string.mesh_radio_off_for_mesh)

@@ -216,6 +216,78 @@ class MeshModelTest {
     }
 
     @Test
+    fun `a radio the build never declared is parsed apart from a missing grant`() {
+        // D115: `missingPermissions` is the operator's to grant; `notInBuild` is
+        // the developer's to fix. Collapsing the two made the screen ask forever
+        // for a permission Android refuses instantly.
+        val screen = MeshModel.parse(
+            document + mapOf(
+                "profile" to "core",
+                "radios" to listOf(
+                    mapOf(
+                        "transport" to "bluetooth_le",
+                        "inUse" to true,
+                        "available" to true,
+                        "missingPermissions" to emptyList<String>(),
+                        "notInBuild" to listOf("android.permission.BLUETOOTH_SCAN"),
+                        "error" to null
+                    ),
+                    mapOf(
+                        "transport" to "wifi_direct",
+                        "inUse" to true,
+                        "available" to true,
+                        "missingPermissions" to listOf("android.permission.NEARBY_WIFI_DEVICES"),
+                        "notInBuild" to emptyList<String>(),
+                        "error" to null
+                    )
+                )
+            )
+        )
+
+        assertEquals("core", screen.profile)
+        assertEquals(listOf("android.permission.BLUETOOTH_SCAN"), screen.radios[0].notInBuild)
+        assertEquals(emptyList<String>(), screen.radios[0].missingPermissions)
+        assertEquals(emptyList<String>(), screen.radios[1].notInBuild)
+        assertEquals(
+            listOf("android.permission.NEARBY_WIFI_DEVICES"),
+            screen.radios[1].missingPermissions
+        )
+        // Only one Bluetooth radio is listed and it is absent, so the switch
+        // controls nothing.
+        assertTrue(screen.bluetoothAbsent())
+    }
+
+    @Test
+    fun `the bluetooth switch is only absent when no bluetooth radio exists`() {
+        // A build that lost only Bluetooth Classic still has BLE: the switch is
+        // meaningful, and hiding it would remove a working control.
+        val screen = MeshModel.parse(
+            document + mapOf(
+                "radios" to listOf(
+                    mapOf(
+                        "transport" to "bluetooth_le",
+                        "notInBuild" to listOf("android.permission.BLUETOOTH_SCAN")
+                    ),
+                    mapOf(
+                        "transport" to "bluetooth_classic",
+                        "missingPermissions" to listOf("android.permission.BLUETOOTH_CONNECT")
+                    )
+                )
+            )
+        )
+        assertFalse(screen.bluetoothAbsent())
+    }
+
+    @Test
+    fun `an engine without the key is unknown, never core`() {
+        // An older engine omits `profile`; claiming `core` would print a
+        // sentence about missing radios on a build that has them.
+        assertEquals("unknown", MeshModel.parse(document).profile)
+        // And the rows stay empty rather than inventing an absent radio.
+        assertEquals(emptyList<String>(), MeshModel.parse(document).radios[0].notInBuild)
+    }
+
+    @Test
     fun `a mesh pairing asks for the service scopes and never a local one`() {
         // D104: the Devices flow keeps its two scopes; the server network adds
         // exactly the two it needs to see and call the other server's services.

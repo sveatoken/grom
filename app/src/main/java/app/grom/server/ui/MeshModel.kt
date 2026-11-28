@@ -69,6 +69,15 @@ data class MeshRadioRow(
      */
     val platformOn: Boolean?,
     val missingPermissions: List<String>,
+    /**
+     * Permissions this radio needs that the app does not declare at all (D115).
+     *
+     * A `core` profile build has no Bluetooth or Wi-Fi Direct permission in its
+     * manifest, so the radio can never run in this app — and no dialog can
+     * change that. It outranks every other state in the row: a switch or a
+     * system radio is irrelevant for a radio that was not built in.
+     */
+    val notInBuild: List<String> = emptyList(),
     val error: String?
 )
 
@@ -80,6 +89,11 @@ data class MeshScreen(
     val bluetooth: Boolean,
     /** The system Bluetooth switch, measured; null when the phone has none. */
     val bluetoothOn: Boolean?,
+    /**
+     * What this build declared (D115): `core`, `mesh`, `partial` or `unknown`.
+     * Only the headline; the per-radio rows are authoritative.
+     */
+    val profile: String,
     val dataPlanePort: Int,
     val serverRunning: Boolean,
     val servers: List<MeshServerRow>,
@@ -103,6 +117,21 @@ data class MeshScreen(
      * of its own, because Android 13+ will not let an app flip the radio.
      */
     fun needsSystemBluetooth(): Boolean = bluetooth && bluetoothOn == false
+
+    /**
+     * Neither Bluetooth radio exists in this build (D115).
+     *
+     * The Bluetooth switch then controls nothing, so the screen states the fact
+     * instead of offering a switch that cannot work. Derived from the rows, not
+     * from [profile]: a host that removed only the Bluetooth permissions is
+     * `partial`, and the rows still know exactly which radios are gone.
+     */
+    fun bluetoothAbsent(): Boolean {
+        val bluetoothRadios = radios.filter {
+            it.transport == "bluetooth_classic" || it.transport == "bluetooth_le"
+        }
+        return bluetoothRadios.isNotEmpty() && bluetoothRadios.all { it.notInBuild.isNotEmpty() }
+    }
 
     fun measuredAlive(): Int = servers.count { it.state == "alive" }
 }
@@ -145,6 +174,8 @@ object MeshModel {
             // behaviour rather than silently hiding a transport.
             bluetooth = root["bluetooth"] as? Boolean ?: true,
             bluetoothOn = root["bluetoothOn"] as? Boolean,
+            // An engine older than D115 omits the key; "unknown" claims nothing.
+            profile = (root["profile"] as? String)?.takeIf { it.isNotEmpty() } ?: "unknown",
             dataPlanePort = (root["dataPlanePort"] as? Number)?.toInt() ?: 0,
             serverRunning = root["serverRunning"] as? Boolean ?: false,
             servers = objects(root["servers"]).map { server ->
@@ -188,6 +219,8 @@ object MeshModel {
                     available = radio["available"] as? Boolean ?: false,
                     platformOn = radio["platformOn"] as? Boolean,
                     missingPermissions = strings(radio["missingPermissions"]),
+                    // Absent from the build, not refused by the operator (D115).
+                    notInBuild = strings(radio["notInBuild"]),
                     error = (radio["error"] as? String)?.takeIf { it.isNotEmpty() }
                 )
             },

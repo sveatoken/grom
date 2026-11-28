@@ -679,6 +679,11 @@ Requested: %4$s</string>
     <string name="mesh_radio_ok">ready</string>
     <string name="mesh_radio_missing">needs %1$s</string>
     <string name="mesh_radio_error">unavailable: %1$s</string>
+    <!-- D115: a radio the build never declared. No dialog can fix it, so the row
+         must not read as "needs a permission". -->
+    <string name="mesh_radio_not_in_build">not part of this app — built without Bluetooth/Wi-Fi Direct</string>
+    <string name="mesh_profile_core">This app was built without the Bluetooth and Wi-Fi Direct radios. Discovery between phones on the same network still works.</string>
+    <string name="mesh_bluetooth_not_in_build">Bluetooth is not part of this app\'s build</string>
     <string name="mesh_local_services">Services shared from this phone: %1$s</string>
     <string name="mesh_no_local_services">Services shared from this phone: none yet</string>
     <string name="mesh_candidate_detail">%1$s · %2$s</string>
