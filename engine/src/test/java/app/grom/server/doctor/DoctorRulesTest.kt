@@ -241,6 +241,62 @@ class DoctorRulesTest {
     }
 
     @Test
+    fun `a running plane on an address that left the device is not green`() {
+        // D114. `running` is true and the listener holds its socket, but the
+        // address it is bound to is no longer assigned: nothing can reach it.
+        // A rule that read only `running` would paint this green.
+        val stale = DoctorRules.evaluate(
+            healthy().copy(dataPlaneEnabled = true, dataPlaneRunning = true, dataPlaneStale = true)
+        )
+        val check = check(stale, DoctorRules.CHECK_DATA_PLANE)
+        assertEquals(DoctorLevel.BAD, check.level)
+        assertEquals(DoctorRules.DATA_PLANE_ADDRESS_STALE, check.code)
+
+        // Not measured is not stale: an unreadable interface list must leave the
+        // ordinary running answer alone, or a locked-down ROM would paint every
+        // healthy server red.
+        val unmeasured = DoctorRules.evaluate(
+            healthy().copy(dataPlaneEnabled = true, dataPlaneRunning = true, dataPlaneStale = null)
+        )
+        assertEquals(DoctorLevel.OK, check(unmeasured, DoctorRules.CHECK_DATA_PLANE).level)
+
+        // Measured and still assigned is the ordinary green row.
+        val fresh = DoctorRules.evaluate(
+            healthy().copy(dataPlaneEnabled = true, dataPlaneRunning = true, dataPlaneStale = false)
+        )
+        assertEquals(DoctorLevel.OK, check(fresh, DoctorRules.CHECK_DATA_PLANE).level)
+    }
+
+    @Test
+    fun `a stale flag never renames a plane that is not listening`() {
+        // The two data plane faults are exclusive: when nothing is listening the
+        // answer is the bind failure or "not running", never "stale address".
+        val stopped = DoctorRules.evaluate(
+            healthy().copy(
+                dataPlaneEnabled = true,
+                dataPlaneRunning = false,
+                dataPlaneStale = true
+            )
+        )
+        assertEquals(
+            "DATA_PLANE_NOT_RUNNING",
+            check(stopped, DoctorRules.CHECK_DATA_PLANE).code
+        )
+        val refused = DoctorRules.evaluate(
+            healthy().copy(
+                dataPlaneEnabled = true,
+                dataPlaneRunning = false,
+                dataPlaneStale = true,
+                dataPlaneError = "BIND_FAILED: BindException"
+            )
+        )
+        assertEquals(
+            DoctorRules.DATA_PLANE_BIND_FAILED,
+            check(refused, DoctorRules.CHECK_DATA_PLANE).code
+        )
+    }
+
+    @Test
     fun `any other configuration error is not a bind failure`() {
         // The prefix is the whole contract. A refused policy is the screen's
         // code, and turning it into "the port is taken" would be a wrong answer

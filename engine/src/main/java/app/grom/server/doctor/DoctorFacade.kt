@@ -52,6 +52,11 @@ object DoctorFacade {
             // carried verbatim so the rule reads the prefix, not a sentence.
             dataPlaneError = (superBlock?.get("error") as? String)
                 ?: probe.dataPlaneError,
+            // D114. `stale` is the engine's own measurement, taken when that
+            // status was read. It stays a tri-state: `null` is "not measured"
+            // and must never be turned into "fine".
+            dataPlaneStale = (superBlock?.get("stale") as? Boolean)
+                ?: probe.dataPlaneStale,
             bridgeConfigured = (bridgeBlock?.get("configured") as? Boolean)
                 ?: probe.bridgeConfigured,
             bridgeConnected = (bridgeBlock?.get("connected") as? Boolean)

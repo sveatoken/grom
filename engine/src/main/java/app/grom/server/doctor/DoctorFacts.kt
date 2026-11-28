@@ -79,6 +79,16 @@ data class DoctorFacts(
      * never any other text, so a vendor message cannot reach the screen.
      */
     val dataPlaneError: String? = null,
+    /**
+     * The plane listens on an address this device no longer has (D114).
+     *
+     * `null` means it was not measured — nothing is bound, or the interfaces
+     * could not be read — and the rule must not claim either way. It is a
+     * separate fact from [dataPlaneRunning] because both can be true at once,
+     * and that combination is the silent failure: a green "running" with an
+     * unreachable address.
+     */
+    val dataPlaneStale: Boolean? = null,
     /** At least one SSH target is saved. */
     val bridgeConfigured: Boolean? = null,
     /** At least one SSH tunnel is up right now. */

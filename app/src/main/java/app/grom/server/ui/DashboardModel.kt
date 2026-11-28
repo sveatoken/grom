@@ -66,14 +66,20 @@ object DashboardModel {
         val superRunning = superBlock?.get("running") == true
         val superEnabled = superBlock?.get("enabled") == true
         val superError = superBlock?.get("error") as? String
+        // D114: a plane can be running and still reach nobody, because the
+        // address it bound left the phone. The engine measures that and says so;
+        // a lamp that only read `running` would be green over a dead listener.
+        val superStale = superBlock?.get("stale") == true
         val dataLamp = when {
             superError != null -> Lamp.OFF
+            superStale -> Lamp.OFF
             superRunning -> Lamp.ON
             superEnabled -> Lamp.OFF
             else -> Lamp.UNKNOWN
         }
         val dataValue = when {
             superError != null -> null
+            superStale -> "address lost"
             superRunning -> {
                 val address = superBlock?.get("address") as? String
                 address?.takeIf { it.isNotBlank() && it != "not bound" }

@@ -11,6 +11,7 @@ class DashboardModelTest {
         superRunning: Boolean = true,
         superEnabled: Boolean = true,
         superError: String? = null,
+        superStale: Boolean = false,
         bridgeConfigured: Boolean = true,
         bridgeConnected: Boolean = true,
         projects: List<Map<String, Any?>> = listOf(
@@ -25,6 +26,7 @@ class DashboardModelTest {
             "running" to superRunning,
             "address" to "127.0.0.1:47002",
             "error" to superError,
+            "stale" to superStale,
             "bridge" to mapOf(
                 "configured" to bridgeConfigured,
                 "connected" to bridgeConnected,
@@ -78,6 +80,23 @@ class DashboardModelTest {
             status(superEnabled = false, superRunning = false)
         )
         assertEquals(Lamp.UNKNOWN, row(dashboard, "data").lamp)
+    }
+
+    @Test
+    fun `a running plane on an address the phone lost is red, not green`() {
+        // D114: `running` is true and the listener holds its socket, but the
+        // address it is bound to is gone — nothing can reach it. The engine's
+        // measurement, not the flag, decides the colour.
+        val dashboard = DashboardModel.build(
+            status(superEnabled = true, superRunning = true, superStale = true)
+        )
+        assertEquals(Lamp.OFF, row(dashboard, "data").lamp)
+        assertEquals("address lost", row(dashboard, "data").value)
+        // Still measured and assigned: the ordinary green row, unchanged.
+        assertEquals(
+            Lamp.ON,
+            row(DashboardModel.build(status(superStale = false)), "data").lamp
+        )
     }
 
     @Test

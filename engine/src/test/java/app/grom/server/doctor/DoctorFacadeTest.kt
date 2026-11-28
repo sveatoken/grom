@@ -28,6 +28,7 @@ class DoctorFacadeTest {
         crashes: Int = 0,
         enabled: Boolean = true,
         running: Boolean = true,
+        stale: Boolean? = null,
         error: String? = null,
         bridgeConfigured: Boolean = true,
         tunnels: List<Map<String, Any?>> = listOf(mapOf("state" to "connected"))
@@ -38,6 +39,7 @@ class DoctorFacadeTest {
         "super" to mapOf(
             "enabled" to enabled,
             "running" to running,
+            "stale" to stale,
             "error" to error,
             "bridge" to mapOf(
                 "configured" to bridgeConfigured,
@@ -109,6 +111,32 @@ class DoctorFacadeTest {
         val check = report.checks.first { it.id == DoctorRules.CHECK_DATA_PLANE }
         assertEquals(DoctorRules.DATA_PLANE_BIND_FAILED, check.code)
         assertEquals("BindException", check.detail)
+    }
+
+    @Test
+    fun `the engine's stale measurement crosses into the facts unchanged`() {
+        // D114: the status block is the only source, so `stale` must arrive as a
+        // tri-state. Turning null into false here would claim a measurement that
+        // never happened.
+        val stale = DoctorFacade.measure(
+            probe,
+            statusDocument(enabled = true, running = true, stale = true)
+        )
+        assertEquals(true, stale.facts.dataPlaneStale)
+        assertEquals(
+            DoctorRules.DATA_PLANE_ADDRESS_STALE,
+            stale.checks.first { it.id == DoctorRules.CHECK_DATA_PLANE }.code
+        )
+
+        val notMeasured = DoctorFacade.measure(
+            probe,
+            statusDocument(enabled = true, running = true, stale = null)
+        )
+        assertNull(notMeasured.facts.dataPlaneStale)
+        assertEquals(
+            DoctorLevel.OK,
+            notMeasured.checks.first { it.id == DoctorRules.CHECK_DATA_PLANE }.level
+        )
     }
 
     @Test

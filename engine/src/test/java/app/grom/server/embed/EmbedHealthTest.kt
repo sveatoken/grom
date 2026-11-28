@@ -7,6 +7,7 @@ import app.grom.server.doctor.DoctorLevel
 import app.grom.server.doctor.DoctorReport
 import app.grom.server.doctor.DoctorRules
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -261,6 +262,51 @@ class EmbedHealthTest {
 
         assertEquals(EmbedAction.RESTART_SERVER, health.advice.single().action)
         assertEquals("", health.advice.single().detail)
+    }
+
+    @Test
+    fun `a stale address is advice to restart, and never to change the port`() {
+        // D114, the mirror of D113. The port is fine: the listener is alive and
+        // bound, but its address left the device. A restart re-resolves the LAN
+        // address, so RESTART_SERVER is the one button that works here — and
+        // offering CHANGE_DATA_PLANE_PORT would send the operator to choose a
+        // port that was never the problem.
+        val health = EmbedHealth.of(
+            report(
+                ok(DoctorRules.CHECK_PROCESS),
+                bad(DoctorRules.CHECK_DATA_PLANE, EmbedHealth.DATA_PLANE_ADDRESS_STALE)
+            )
+        )
+
+        assertEquals(EmbedState.ATTENTION, health.state)
+        val advice = health.advice.single()
+        assertEquals(EmbedHealth.DATA_PLANE_ADDRESS_STALE, advice.code)
+        assertEquals(EmbedAction.RESTART_SERVER, advice.action)
+        assertEquals("", advice.detail)
+        assertNotEquals(
+            EmbedAction.CHANGE_DATA_PLANE_PORT,
+            EmbedHealth.actionFor(EmbedHealth.DATA_PLANE_ADDRESS_STALE)
+        )
+    }
+
+    @Test
+    fun `a stale address is offered before a storage warning`() {
+        // The list is capped at four rows, so the order is not cosmetic: the
+        // address an operator can fix by restarting comes before a warning that
+        // needs free space. (The two data plane codes are mutually exclusive —
+        // one plane cannot be both bound and not bound — so their order here is
+        // not a claim about which is worse.)
+        val health = EmbedHealth.of(
+            report(
+                ok(DoctorRules.CHECK_PROCESS),
+                bad(DoctorRules.CHECK_STORAGE, "STORAGE_LOW"),
+                bad(DoctorRules.CHECK_DATA_PLANE, EmbedHealth.DATA_PLANE_ADDRESS_STALE)
+            )
+        )
+
+        assertEquals(EmbedHealth.DATA_PLANE_ADDRESS_STALE, health.advice.first().code)
+        assertEquals(EmbedAction.RESTART_SERVER, health.advice.first().action)
+        assertEquals("STORAGE_LOW", health.advice.last().code)
     }
 
     @Test

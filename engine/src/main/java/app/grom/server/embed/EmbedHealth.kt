@@ -94,6 +94,17 @@ data class EmbedHealth(
         const val DATA_PLANE_BIND_FAILED: String = DoctorRules.DATA_PLANE_BIND_FAILED
 
         /**
+         * The data plane is running on an address the phone no longer has (D114).
+         *
+         * The opposite advice to [DATA_PLANE_BIND_FAILED], and for the opposite
+         * reason: the port is fine and the listener is alive, but its address
+         * left the device. A restart really does fix it — it re-resolves the
+         * LAN address and binds the new one — so the host offers
+         * [EmbedAction.RESTART_SERVER] and nothing about the port.
+         */
+        const val DATA_PLANE_ADDRESS_STALE: String = DoctorRules.DATA_PLANE_ADDRESS_STALE
+
+        /**
          * The projection of a Doctor report.
          *
          * The state and headline come from the `process` check first, because
@@ -219,6 +230,9 @@ data class EmbedHealth(
             "PROCESS_STOPPED_UNCLEAN",
             "AGENT_CRASHING",
             "DATA_PLANE_NOT_RUNNING",
+            // D114: unlike a held port, a stale address is cured by a rebind,
+            // so this one shares the restart advice.
+            DATA_PLANE_ADDRESS_STALE,
             "EXIT_CRASH",
             "EXIT_CRASH_NATIVE",
             "EXIT_ANR",
@@ -254,6 +268,10 @@ data class EmbedHealth(
             // choosing another port, so it is offered first (D113).
             DATA_PLANE_BIND_FAILED,
             "DATA_PLANE_NOT_RUNNING",
+            // D114: the two data plane failures are mutually exclusive (one
+            // needs a port, the other is still bound), so their order here only
+            // decides where a stale address sits among other faults.
+            DATA_PLANE_ADDRESS_STALE,
             "EXIT_LOW_MEMORY",
             "EXIT_SIGNALED",
             "EXIT_ANR",

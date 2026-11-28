@@ -125,6 +125,18 @@ object DoctorRules {
      */
     const val DATA_PLANE_BIND_FAILED: String = "DATA_PLANE_BIND_FAILED"
 
+    /**
+     * The data plane is running, but on an address this device no longer has
+     * (D114).
+     *
+     * It is the mirror image of [DATA_PLANE_BIND_FAILED]: this one *is* bound and
+     * `running` is true, so a rule that only read `running` would call it
+     * healthy. The listener keeps its socket after the phone leaves the network
+     * that carries its address, so the lamp must go red and the advice is a
+     * rebind — [EmbedAction.RESTART_SERVER] — which re-resolves the address.
+     */
+    const val DATA_PLANE_ADDRESS_STALE: String = "DATA_PLANE_ADDRESS_STALE"
+
     /** The engine's recorded prefix for a refused bind (`BIND_FAILED: <class>`). */
     const val BIND_FAILED_PREFIX: String = "BIND_FAILED"
 
@@ -302,7 +314,22 @@ object DoctorRules {
             return DoctorCheck(CHECK_DATA_PLANE, DoctorLevel.UNKNOWN, "DATA_PLANE_NOT_MEASURED")
         }
         // Running is a measurement; enabled is configuration and cannot be green.
-        if (running == true) return DoctorCheck(CHECK_DATA_PLANE, DoctorLevel.OK)
+        //
+        // D114: "running" alone is not the whole measurement. A LAN bind keeps
+        // its socket after the address disappears, so a running plane whose
+        // address is gone is *not* serving — a green row there is the lie this
+        // screen exists to prevent. A stale address is measured only when it
+        // was measured: `null` keeps the plain running answer.
+        if (running == true) {
+            if (facts.dataPlaneStale == true) {
+                return DoctorCheck(
+                    CHECK_DATA_PLANE,
+                    DoctorLevel.BAD,
+                    DATA_PLANE_ADDRESS_STALE
+                )
+            }
+            return DoctorCheck(CHECK_DATA_PLANE, DoctorLevel.OK)
+        }
         return if (enabled == true) {
             // D113: "enabled but not listening" has two answers, and they need
             // opposite actions. A refused bind means the port is held — the

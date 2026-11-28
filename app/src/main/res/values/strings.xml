@@ -577,6 +577,8 @@ Requested: %4$s</string>
     <string name="doctor_code_agent_unknown">no status from the server</string>
     <string name="doctor_code_data_plane_stopped">switched on but not listening</string>
     <string name="doctor_code_data_plane_port_taken">switched on, but its port is already taken — choose another port</string>
+    <!-- D114: running, but on an address the phone no longer has. -->
+    <string name="doctor_code_data_plane_address_stale">listening on an address this phone no longer has — restart the server</string>
     <string name="doctor_code_data_plane_off">switched off — most phones do not need it</string>
     <string name="doctor_code_data_plane_unknown">no status from the server</string>
     <string name="doctor_code_bridge_down">a server is saved but no tunnel is up</string>
