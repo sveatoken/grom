@@ -42,7 +42,9 @@ class MeshServiceTest {
 
     private class FakeRadio(
         override val transport: MeshTransport = MeshTransport.LAN,
-        private val platform: Boolean? = null
+        private val platform: Boolean? = null,
+        /** Permissions this build does not declare (D115). */
+        private val absent: List<String> = emptyList()
     ) : MeshRadio {
         var started = 0
         var stopped = 0
@@ -52,6 +54,7 @@ class MeshServiceTest {
         override fun isAvailable(): Boolean = true
         override fun platformEnabled(): Boolean? = platform
         override fun missingPermissions(): List<String> = emptyList()
+        override fun notInBuild(): List<String> = absent
 
         override fun start(sink: (MeshCandidate) -> Unit): Boolean {
             this.sink = sink
@@ -93,7 +96,8 @@ class MeshServiceTest {
     private val transport = FakeTransport()
 
     private fun harness(
-        radios: List<MeshRadio> = listOf(radio)
+        radios: List<MeshRadio> = listOf(radio),
+        profile: MeshProfile.Mode = MeshProfile.Mode.UNKNOWN
     ): Triple<MeshService, PeerStore, NodeIdentityStore> {
         val home = temp.newFolder()
         val identityStore = NodeIdentityStore(File(home, NodeIdentityStore.FILE_NAME), Box())
@@ -108,7 +112,8 @@ class MeshServiceTest {
             radios = radios,
             localServices = { setOf("echo") },
             localPort = { 47002 },
-            serverRunning = { true }
+            serverRunning = { true },
+            profile = { profile }
         )
         return Triple(service, peers, identityStore)
     }
@@ -320,5 +325,37 @@ class MeshServiceTest {
         assertEquals(0, summary["servers"])
         assertEquals(0, summary["nearby"])
         assertFalse(summary.toString().contains("nodeId"))
+    }
+
+    @Test
+    fun `a radio this build never declared is named as absent, not as a gap`() {
+        // D115: a core-profile host has no Bluetooth permission at all. The row
+        // must say "not in this build" — offering a request Android denies
+        // instantly is the lie this key exists to prevent.
+        val absentRadio = FakeRadio(
+            transport = MeshTransport.BLUETOOTH_LE,
+            absent = listOf("android.permission.BLUETOOTH_SCAN")
+        )
+        val (service, _, _) = harness(listOf(absentRadio), MeshProfile.Mode.CORE)
+        service.start()
+        val status = JsonParser.parseObjectOrNull(service.statusJson())!!
+        assertEquals("core", status["profile"])
+
+        val radios = status["radios"] as List<*>
+        val entry = radios.first() as Map<*, *>
+        assertEquals(listOf("android.permission.BLUETOOTH_SCAN"), entry["notInBuild"])
+        // Grantable permissions stay empty: there is nothing the operator can do.
+        assertEquals(emptyList<String>(), entry["missingPermissions"])
+    }
+
+    @Test
+    fun `a profile that was not measured is reported as unknown, never as core`() {
+        // D80: "I could not look" must not become "this build has no radios".
+        val (service, _, _) = harness()
+        service.start()
+        val status = JsonParser.parseObjectOrNull(service.statusJson())!!
+        assertEquals("unknown", status["profile"])
+        val entry = (status["radios"] as List<*>).first() as Map<*, *>
+        assertEquals(emptyList<String>(), entry["notInBuild"])
     }
 }

@@ -27,6 +27,7 @@ import android.os.Looper
 import android.os.ParcelUuid
 import app.grom.server.mesh.BleAdvertisement
 import app.grom.server.mesh.MeshCandidate
+import app.grom.server.mesh.MeshProfile
 import app.grom.server.mesh.MeshRadio
 import app.grom.server.mesh.MeshTransport
 import java.io.InputStream
@@ -51,9 +52,34 @@ import java.util.UUID
  */
 internal object AndroidMeshPermissions {
 
-    fun missing(context: Context, permissions: List<String>): List<String> =
+    /**
+     * The permissions this *package* declares (D115), or `null` when they
+     * cannot be read.
+     *
+     * This is the difference between "the operator refused" and "this build has
+     * no such radio". Reading it can fail — a package query is a normal call and
+     * still may throw — and null then means "not measured", so no radio is
+     * declared absent on the strength of a failed lookup.
+     */
+    fun declared(context: Context): Set<String>? = runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager
+            .getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions
+            ?.toSet()
+    }.getOrNull()
+
+    /**
+     * Permissions still to be granted — **declared only**.
+     *
+     * A permission the manifest never names is not requestable; asking for it
+     * returns DENIED immediately and the row would say "needs BLUETOOTH_SCAN"
+     * forever. Those are reported by `notInBuild()` instead.
+     */
+    fun missing(context: Context, permissions: List<String>, declared: Set<String>?): List<String> =
         permissions.filter {
-            context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+            (declared == null || it in declared) &&
+                context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
 
     val BLE: List<String> = if (Build.VERSION.SDK_INT >= 31) {
@@ -130,12 +156,30 @@ internal class BleMeshRadio(
     /** Measured, never assumed: the operator owns this switch, not Grom. */
     override fun platformEnabled(): Boolean? = adapter?.isEnabled
 
+    /**
+     * What the package declares, read once (D115).
+     *
+     * A manifest cannot change while the process lives, so one read is enough —
+     * and `null` means the read failed, which `MeshProfile` treats as "unknown"
+     * rather than "absent".
+     */
+    private val declared by lazy { AndroidMeshPermissions.declared(context) }
+
+    override fun notInBuild(): List<String> =
+        MeshProfile.notInBuild(declared, AndroidMeshPermissions.BLE)
+
     override fun missingPermissions(): List<String> =
-        AndroidMeshPermissions.missing(context, AndroidMeshPermissions.BLE)
+        AndroidMeshPermissions.missing(context, AndroidMeshPermissions.BLE, declared)
 
     @SuppressLint("MissingPermission")
     override fun start(sink: (MeshCandidate) -> Unit): Boolean {
         this.sink = sink
+        // A core profile host has no Bluetooth permission at all. Naming it here
+        // keeps the radios from pretending they are waiting for a grant.
+        if (notInBuild().isNotEmpty()) {
+            lastError = MeshProfile.NOT_IN_BUILD_ERROR
+            return false
+        }
         val adapter = adapter
         if (adapter == null) {
             lastError = "BLUETOOTH_UNAVAILABLE"
@@ -358,11 +402,23 @@ internal class WifiDirectMeshRadio(
         context.getSystemService(android.net.wifi.WifiManager::class.java)?.isWifiEnabled
     }.getOrNull()
 
+    /** What the package declares, read once (D115). */
+    private val declared by lazy { AndroidMeshPermissions.declared(context) }
+
+    override fun notInBuild(): List<String> =
+        MeshProfile.notInBuild(declared, AndroidMeshPermissions.WIFI_DIRECT)
+
     override fun missingPermissions(): List<String> =
-        AndroidMeshPermissions.missing(context, AndroidMeshPermissions.WIFI_DIRECT)
+        AndroidMeshPermissions.missing(context, AndroidMeshPermissions.WIFI_DIRECT, declared)
 
     override fun start(sink: (MeshCandidate) -> Unit): Boolean {
         this.sink = sink
+        // A core profile build declares no Nearby Wi-Fi / location permission, so
+        // Wi-Fi Direct is not "waiting for a grant" here — it is absent (D115).
+        if (notInBuild().isNotEmpty()) {
+            lastError = MeshProfile.NOT_IN_BUILD_ERROR
+            return false
+        }
         if (!isAvailable()) {
             lastError = "WIFI_DIRECT_UNAVAILABLE"
             return false
@@ -559,9 +615,14 @@ internal class WifiDirectMeshRadio(
  */
 internal class AndroidRfcommLink(private val context: Context) : app.grom.server.mesh.net.DuplexLink {
 
+    /** What the package declares, read once (D115). */
+    private val declared by lazy { AndroidMeshPermissions.declared(context) }
+
     @SuppressLint("MissingPermission")
     override fun open(remote: String): app.grom.server.mesh.net.DuplexStream? {
-        if (AndroidMeshPermissions.missing(context, AndroidMeshPermissions.CLASSIC).isNotEmpty()) {
+        if (AndroidMeshPermissions.missing(context, AndroidMeshPermissions.CLASSIC, declared)
+                .isNotEmpty()
+        ) {
             return null
         }
         val manager = context.getSystemService(BluetoothManager::class.java) ?: return null
@@ -622,12 +683,24 @@ internal class AndroidRfcommServer(
     override fun platformEnabled(): Boolean? =
         context.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled
 
+    /** What the package declares, read once (D115). */
+    private val declared by lazy { AndroidMeshPermissions.declared(context) }
+
+    override fun notInBuild(): List<String> =
+        MeshProfile.notInBuild(declared, AndroidMeshPermissions.CLASSIC)
+
     override fun missingPermissions(): List<String> =
-        AndroidMeshPermissions.missing(context, AndroidMeshPermissions.CLASSIC)
+        AndroidMeshPermissions.missing(context, AndroidMeshPermissions.CLASSIC, declared)
 
     @SuppressLint("MissingPermission")
     override fun start(sink: (MeshCandidate) -> Unit): Boolean {
         if (running) return true
+        // No Bluetooth permission in the manifest means no RFCOMM listener, and
+        // no dialog can change that (D115).
+        if (notInBuild().isNotEmpty()) {
+            lastError = MeshProfile.NOT_IN_BUILD_ERROR
+            return false
+        }
         if (context.getSystemService(BluetoothManager::class.java)?.adapter == null) {
             lastError = "BLUETOOTH_UNAVAILABLE"
             return false
@@ -747,7 +820,13 @@ internal class AndroidRfcommServer(
 /** The bundle the runtime installs, built from whatever this phone supports. */
 data class AndroidMeshRadios(
     val radios: List<MeshRadio>,
-    val classic: app.grom.server.mesh.net.DuplexLink
+    val classic: app.grom.server.mesh.net.DuplexLink,
+    /**
+     * Which radios this build declares (D115), measured from the package's own
+     * manifest. Defaults to `UNKNOWN` so a bundle built for a test claims
+     * nothing about a profile it never inspected.
+     */
+    val profile: () -> MeshProfile.Mode = { MeshProfile.Mode.UNKNOWN }
 ) {
 
     companion object {
@@ -768,7 +847,10 @@ data class AndroidMeshRadios(
                 WifiDirectMeshRadio(context, nodeId, port),
                 AndroidRfcommServer(context, dataPlaneTarget)
             ),
-            classic = AndroidRfcommLink(context)
+            classic = AndroidRfcommLink(context),
+            // Measured once per call: the manifest cannot change while the
+            // process lives, and a failed read yields UNKNOWN, not "core".
+            profile = { MeshProfile.mode(AndroidMeshPermissions.declared(context)) }
         )
     }
 }

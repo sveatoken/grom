@@ -22,6 +22,11 @@ android {
         targetSdk = 36
         versionCode = 25
         versionName = "0.23.0"
+
+        // The standalone app is the full server, so it carries the mesh profile
+        // (D115): Bluetooth and Wi-Fi Direct are part of what Grom is. An
+        // embedding host that wants only a small server picks "core" instead.
+        missingDimensionStrategy("profile", "mesh")
     }
 
     // Two role flavours (F1 step 1):

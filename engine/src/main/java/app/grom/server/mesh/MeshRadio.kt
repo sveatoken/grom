@@ -36,6 +36,18 @@ interface MeshRadio {
     fun missingPermissions(): List<String>
 
     /**
+     * Permissions this radio needs that the app does not declare at all (D115).
+     *
+     * A `core` profile host carries no Bluetooth permission in its manifest, so
+     * this radio can never run there — and the screen must say that instead of
+     * offering a request Android refuses instantly. It is reported separately
+     * from [missingPermissions] because the two have different owners: one is
+     * fixed by the operator in a dialog, the other only by the developer in the
+     * build.
+     */
+    fun notInBuild(): List<String> = emptyList()
+
+    /**
      * Starts discovery. [sink] may be called from any thread and must be
      * thread-safe (the engine's book is). Returns false when the radio is not
      * usable; [lastError] explains why.

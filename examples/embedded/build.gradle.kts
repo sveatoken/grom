@@ -23,6 +23,11 @@ android {
 
     defaultConfig {
         minSdk = 26
+        // The example is the "small server beside my project" case, so it takes
+        // the core profile (D115): the LAN carrier and the whole server, without
+        // Bluetooth, Wi-Fi Direct or the legacy location permissions. A host
+        // that wants the radios says "mesh" — same code, different manifest.
+        missingDimensionStrategy("profile", "core")
     }
 
     buildFeatures {

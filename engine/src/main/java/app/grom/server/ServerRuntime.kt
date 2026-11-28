@@ -168,6 +168,10 @@ class ServerRuntime(
         localServices = { superServer.serviceIds() },
         localPort = { meshDataPlanePort() },
         serverRunning = { meshDataPlaneLive() },
+        // D115: which radios this build declared, measured from the package's own
+        // manifest — so a core-profile host says why two radios are absent
+        // instead of offering a permission request it can never satisfy.
+        profile = { meshRadios.profile() },
         audit = { action, detail -> safeAudit(action, detail) },
         logger = { line -> log(line) }
     )

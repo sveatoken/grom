@@ -1,0 +1,36 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      The `mesh` profile (D115): the server network's radios, for a build that
+      wants Bluetooth LE, Bluetooth Classic and Wi-Fi Direct in addition to the
+      LAN carrier.
+
+      These entries are *not* in `src/main`, because a library manifest merges
+      into every consumer. A host embedding Grom as "a small server" would have
+      asked for Bluetooth, Nearby Wi-Fi and legacy location on install while
+      using none of them — the permission list is the first thing a user sees
+      about an app, and it has to describe what the app actually does.
+
+      Bluetooth is used only when the operator turns discovery on. On Android
+      12+ the three runtime permissions are requested from the screen; the
+      legacy pair is capped at API 30 and fine location at API 32 (BLE/Wi-Fi
+      Direct discovery below them). Both radio features are optional so a phone
+      without them still installs and simply reports that carrier unavailable.
+    -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <!-- Both are declared because Android 12+ refuses a FINE request that does not
+         also name COARSE, and lint treats the pair as one declaration. The screen
+         still asks for FINE: BLE and Wi-Fi Direct discovery below API 31 need it,
+         and a grant of COARSE only leaves the row saying exactly that. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi.direct" android:required="false" />
+</manifest>

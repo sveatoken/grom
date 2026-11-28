@@ -50,6 +50,13 @@ class MeshService(
     private val localServices: () -> Set<String> = { emptySet() },
     private val localPort: () -> Int = { 0 },
     private val serverRunning: () -> Boolean = { true },
+    /**
+     * Which radios this build declares (D115). Defaults to `UNKNOWN`, which
+     * claims nothing: a caller that does not wire the measurement gets the
+     * pre-D115 behaviour (every radio answers for itself) rather than a wrong
+     * profile headline.
+     */
+    private val profile: () -> MeshProfile.Mode = { MeshProfile.Mode.UNKNOWN },
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val audit: (String, String) -> Unit = { _, _ -> },
     private val logger: (String) -> Unit = {},
@@ -210,6 +217,11 @@ class MeshService(
                 "identity" to identityOrNull()?.toJson(),
                 "dataPlanePort" to localPort(),
                 "serverRunning" to serverRunning(),
+                // What this *build* declared (D115): "core", "mesh", "partial" or
+                // "unknown". A core host carries no Bluetooth or Wi-Fi Direct
+                // permission, so the screen can say why two radios are absent
+                // instead of asking for a grant that cannot be given.
+                "profile" to MeshProfile.wireName(profile()),
                 "radios" to radios.map { radio ->
                     linkedMapOf<String, Any?>(
                         "transport" to radio.transport.wireName,
@@ -219,6 +231,8 @@ class MeshService(
                         "available" to radio.isAvailable(),
                         "platformOn" to radio.platformEnabled(),
                         "missingPermissions" to radio.missingPermissions(),
+                        // Declared-but-absent, never grantable from the screen.
+                        "notInBuild" to radio.notInBuild(),
                         "error" to radio.lastError
                     )
                 },

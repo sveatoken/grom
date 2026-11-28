@@ -1,8 +1,31 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Permissions the engine's foreground service needs. Declaring them in the
-         library means a host application that embeds the engine gets a working
-         service without copying manifest entries by hand. -->
+    <!--
+      The `core` profile (D115): what every embedding host gets, and nothing more.
+
+      A host that wants "a small server beside my project" needs a socket, a
+      foreground service and a notification. It does not need Bluetooth, Wi-Fi
+      Direct or the legacy location permissions those radios require below API
+      31 — and until v0.24.0 it inherited all of them, because one library
+      manifest cannot be optional per consumer. The permissions are now split by
+      the `profile` flavour dimension:
+
+        core — this file. INTERNET, foreground service, notification, network
+               state (the Doctor and D114's watcher read the transport) and the
+               battery-exemption request (the Doctor's one-tap button).
+        mesh — this file plus `src/mesh/AndroidManifest.xml`, which adds the
+               Bluetooth, Wi-Fi Direct and location permissions and the two
+               optional hardware features.
+
+      A host chooses with one line (docs/TWO-IN-ONE.md §3.1.1):
+
+          missingDimensionStrategy("profile", "core")   // or "mesh"
+
+      The LAN carrier — a signed UDP beacon plus plain TCP — needs no permission
+      at all, so a `core` host keeps server-to-server discovery between phones on
+      the same network. The radios it cannot run say so, by name, instead of
+      asking for a permission the app never declared.
+    -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -17,29 +40,6 @@
          Doctor reports `unknown` instead of asking for it. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-
-    <!-- The server network (D99-D103). Bluetooth is used only when the operator
-         turns discovery on. On Android 12+ the three runtime permissions are
-         requested from the screen; the legacy pair is capped at API 30 and
-         fine location at API 32 (BLE/Wi-Fi Direct discovery below them). Both
-         radio features are optional so a phone without them still installs and
-         simply reports that carrier unavailable. -->
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <!-- Both are declared because Android 12+ refuses a FINE request that does not
-         also name COARSE, and lint treats the pair as one declaration. The screen
-         still asks for FINE: BLE and Wi-Fi Direct discovery below API 31 need it,
-         and a grant of COARSE only leaves the row saying exactly that. -->
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
-    <uses-feature android:name="android.hardware.wifi.direct" android:required="false" />
 
     <application>
         <!--

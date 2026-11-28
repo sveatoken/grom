@@ -27,6 +27,28 @@ android {
         consumerProguardFiles("consumer-rules.pro")
     }
 
+    // Two capability profiles (D115). The dimension changes the *manifest*, not
+    // the code: the mesh classes are compiled into both variants, and what
+    // differs is which permissions the merged manifest asks for — the list a
+    // person reads on install.
+    //
+    //   core — INTERNET, foreground service, notification, network state and the
+    //          battery-exemption request. The LAN carrier still works (a signed
+    //          UDP beacon and plain TCP need no permission), so discovery between
+    //          phones on the same network is unaffected.
+    //   mesh — adds Bluetooth, Wi-Fi Direct and the legacy location permissions
+    //          those radios need below API 31, plus the two optional features.
+    //
+    // A consumer selects with `missingDimensionStrategy("profile", "core")`.
+    // There is deliberately no default: a host that forgets to choose gets a
+    // build error naming the dimension, which is better than silently shipping
+    // the larger permission list.
+    flavorDimensions += "profile"
+    productFlavors {
+        create("core") { dimension = "profile" }
+        create("mesh") { dimension = "profile" }
+    }
+
     buildFeatures {
         buildConfig = false
         aidl = false
@@ -126,6 +148,8 @@ androidComponents {
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(syncAgentRuntime) { it.outputDirectory }
     }
+
+
 }
 
 dependencies {
