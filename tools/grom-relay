@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# grom-relay — the minimal WAN rendezvous and mailbox node.
+#
+# It is the operator's program, not part of the phone (D123): one JDK 17, no
+# Docker, no PostgreSQL, no systemd unit and no build step. It binds loopback by
+# default; TLS belongs in front of it (D47: Cloudflare Tunnel, Caddy, or an SSH
+# reverse tunnel).
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+  JAVA="$JAVA_HOME/bin/java"
+elif command -v java >/dev/null 2>&1; then
+  JAVA="java"
+else
+  echo "grom-relay: a JDK 17 is required (set JAVA_HOME or put java on PATH)" >&2
+  exit 2
+fi
+
+exec "$JAVA" --source 17 "$here/relay/GromRelay.java" "$@"

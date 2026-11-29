@@ -101,6 +101,11 @@ jobs:
       - name: Hub roster self-test
         run: ./tools/test-hub
 
+      # The WAN relay's half of the protocol (D123). The phone's half is
+      # WanRelayClientTest in the JVM suite above.
+      - name: WAN relay protocol self-test
+        run: ./tools/test-relay
+
       - name: Provisioning self-test
         run: ./tools/test-provision
 

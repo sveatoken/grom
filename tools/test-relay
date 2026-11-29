@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# test-relay — protocol tests for tools/grom-relay.
+#
+# The self-test starts a real HTTP server on an ephemeral loopback port and
+# drives it over the socket: a signed record is published and looked up, a
+# replayed claim is refused, mail is stored, read, acknowledged and deleted, a
+# foreign node cannot read someone else's inbox, and a damaged store refuses to
+# start. It is the relay's half of the WAN protocol; the SDK test
+# (`WanRelayClientTest`) pins the phone's half against the same canonical string.
+set -euo pipefail
+
+cd "$(dirname "$0")/.." || exit 1
+
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+  JAVA="$JAVA_HOME/bin/java"
+elif command -v java >/dev/null 2>&1; then
+  JAVA="java"
+else
+  echo "test-relay: a JDK 17 is required (set JAVA_HOME or put java on PATH)" >&2
+  exit 2
+fi
+
+echo "== test-relay =="
+exec "$JAVA" --source 17 tools/relay/GromRelay.java --self-test

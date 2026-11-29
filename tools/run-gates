@@ -87,6 +87,11 @@ step "agent runtime protocol (node)" ./tools/test-agent-runtime
 step "download page (static, no third parties)" ./tools/check-site
 step "fleet view self-test" ./tools/test-fleet
 step "hub roster self-test" ./tools/test-hub
+# The relay's half of the WAN protocol (D123): a real server on loopback, a
+# signed record, ciphertext mail, a foreign-inbox refusal and a corrupt-store
+# refusal. The phone's half is `WanRelayClientTest` against the same canonical
+# string, so the two cannot drift into incompatible formats.
+step "WAN relay protocol self-test" ./tools/test-relay
 step "provisioning self-test" ./tools/test-provision
 step "Android lint (both flavours)" gradle_run :app:lintServer29Debug :app:lintPeripheral26Debug
 
