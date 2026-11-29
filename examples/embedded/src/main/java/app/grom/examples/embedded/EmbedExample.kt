@@ -91,6 +91,7 @@ object EmbedExample {
         if (needsConsent(GromEmbed.consentRecord(activity))) {
             return EmbedMessages.startRefused(EmbedConsent.REQUIRED)
         }
+        val copy = notification()
         val result = GromEmbed.start(
             activity,
             GromEmbed.Options(
@@ -98,7 +99,14 @@ object EmbedExample {
                 projectTitle = "Embed demo",
                 noticeVersion = NOTICE_VERSION,
                 controlPort = GromEmbed.AUTO_PORT,
-                dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT
+                dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT,
+                // D116: the notification belongs to the host that started the
+                // server. Without these the operator of this app would read
+                // "Grom is running" and have no way to stop it.
+                notificationChannel = copy.channel,
+                notificationTitle = copy.title,
+                notificationText = copy.text,
+                notificationControls = copy.controls
             )
         )
         if (!result.requested) return EmbedMessages.startRefused(result.reason, result.detail)
@@ -115,6 +123,32 @@ object EmbedExample {
      */
     fun enableStartOnBoot(context: Context, enabled: Boolean) =
         GromEmbed.setStartOnBoot(context, enabled)
+
+    /**
+     * The notification wording this host asks for (D116).
+     *
+     * Three fields and one switch, and each one matters to an operator: the
+     * channel is where they silence this server separately from the rest of the
+     * app, the title is the only sentence they see on a locked screen, and the
+     * buttons are how they stop the server without finding this screen again.
+     *
+     * The text must stay short and must never carry a credential — it is drawn,
+     * not interpreted. The engine trims, collapses and caps it anyway, so a
+     * translated string that runs long degrades instead of breaking.
+     */
+    data class NotificationCopy(
+        val channel: String,
+        val title: String,
+        val text: String,
+        val controls: Boolean
+    )
+
+    fun notification(): NotificationCopy = NotificationCopy(
+        channel = "Embed demo server",
+        title = "Embed demo is serving",
+        text = "Keeps this app's local server reachable while it runs",
+        controls = true
+    )
 
     /** Stops the server and the heartbeat. Nothing on disk is deleted. */
     fun stop(context: Context) = GromEmbed.stop(context)

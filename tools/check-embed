@@ -307,9 +307,19 @@ class MainActivity : Activity() {
                 // The data plane defaults to 47002 for the standalone app and
                 // for every host, so a host that expects to coexist asks for
                 // its own.
-                dataPlanePort = GromEmbed.AUTO_PORT
+                dataPlanePort = GromEmbed.AUTO_PORT,
+                // D116: the notification belongs to this app, and Stop/Restart
+                // save the operator from hunting for this screen again.
+                notificationChannel = "Embed gate server",
+                notificationTitle = "Embed gate is serving",
+                notificationText = "Keeps this app's local server reachable",
+                notificationControls = true
             )
         ) { registered -> if (registered) Unit }
+
+        // The wording that will be drawn, readable before the first start.
+        val drawn = GromEmbed.notification(this)
+        if (drawn.title.isNotEmpty() && drawn.channelTitle.isNotEmpty()) Unit
 
         if (!result.requested) {
             when (result.reason) {
@@ -386,6 +396,23 @@ if [ -f "$APK" ]; then
     bash -c "grep -q 'RECEIVE_BOOT_COMPLETED' '$MERGED'"
   check "the engine did not declare a boot receiver on the host's behalf" \
     bash -c "! grep -q 'BOOT_COMPLETED' engine/src/main/AndroidManifest.xml"
+
+  # D116: the notification's Stop/Restart buttons. The receiver comes from the
+  # library, so no host has to remember it — and it must arrive unexported, or
+  # an external app could stop somebody's server.
+  check "the notification receiver reaches the merged manifest, unexported" \
+    bash -c "grep -A 2 'app.grom.server.service.GromNotificationActions' '$MERGED' | grep -q 'android:exported=\"false\"'"
+  # A receiver with no children is self-closing in the merged manifest, which is
+  # the cheap proof that it carries no intent filter (an adjacent component with
+  # one must not be mistaken for it).
+  check "the notification receiver carries no intent filter" \
+    bash -c "grep -A 2 'app.grom.server.service.GromNotificationActions' '$MERGED' | grep -q '/>'"
+  check "the host did not have to declare the notification receiver" \
+    bash -c "! grep -q 'GromNotificationActions' '$WORK/hostapp/src/main/AndroidManifest.xml'"
+  check "the host can set the notification wording it wants" \
+    bash -c "grep -q 'notificationTitle' '$WORK/hostapp/src/main/java/app/grom/embeddemo/MainActivity.kt' &&
+             grep -q 'notificationControls' '$WORK/hostapp/src/main/java/app/grom/embeddemo/MainActivity.kt' &&
+             grep -q 'GromEmbed.notification' '$WORK/hostapp/src/main/java/app/grom/embeddemo/MainActivity.kt'"
 else
   echo "  FAIL no APK at $APK" >&2
   FAIL=$((FAIL + 1))

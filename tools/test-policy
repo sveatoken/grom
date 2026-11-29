@@ -622,6 +622,39 @@ check "an absent radio is named, never offered as a permission request" \
 check "the screen states an absent radio instead of asking for it" \
   bash -c "grep -q 'val notInBuild: List<String> = emptyList()' $APP_MAIN/ui/MeshModel.kt && grep -q 'fun bluetoothAbsent()' $APP_MAIN/ui/MeshModel.kt && grep -q 'notInBuild = strings(radio\[\"notInBuild\"\])' $APP_MAIN/ui/MeshModel.kt && grep -q 'radio.notInBuild.isNotEmpty() -> getString' $APP_MAIN/GromActivity.kt && grep -q 'meshBluetoothButton.visibility = if (absent) View.GONE else View.VISIBLE' $APP_MAIN/GromActivity.kt && grep -q 'screen.profile == \"core\"' $APP_MAIN/GromActivity.kt && grep -q 'mesh_radio_not_in_build' app/src/main/res/values/strings.xml && grep -q 'mesh_profile_core' app/src/main/res/values/strings.xml && grep -q 'mesh_bluetooth_not_in_build' app/src/main/res/values/strings.xml && grep -q 'NOT_IN_BUILD' engine/src/test/java/app/grom/server/mesh/MeshProfileTest.kt && grep -q 'a radio this build never declared is named as absent' engine/src/test/java/app/grom/server/mesh/MeshServiceTest.kt"
 
+# 96. The foreground notification belongs to the host (D116). It used to say
+#     "Grom is running" inside every embedding application, on a channel named
+#     after Grom. The wording is now four host fields that follow the port
+#     convention (null keeps, blank resets), resolved by a pure object that
+#     sanitises and caps them — and a host that passes nothing is unchanged.
+check "the host can word the notification, and a host that says nothing is unchanged" \
+  bash -c "grep -q 'val notificationChannel: String? = null' $MAIN/embed/GromEmbed.kt && grep -q 'val notificationTitle: String? = null' $MAIN/embed/GromEmbed.kt && grep -q 'val notificationText: String? = null' $MAIN/embed/GromEmbed.kt && grep -q 'val notificationControls: Boolean? = null' $MAIN/embed/GromEmbed.kt && grep -q 'object EmbedNotification' $MAIN/embed/EmbedNotification.kt && ! grep -q '^import android\.' $MAIN/embed/EmbedNotification.kt && grep -q 'fun clean(value: String?, max: Int): String?' $MAIN/embed/EmbedNotification.kt && grep -q 'Character.isISOControl(codePoint)' $MAIN/embed/EmbedNotification.kt && grep -q 'controls = host.controls ?: false' $MAIN/embed/EmbedNotification.kt && grep -q 'GromPrefs.saveNotification' $MAIN/embed/GromEmbed.kt && grep -q 'GromPrefs.notification' $MAIN/embed/GromEmbed.kt && grep -q 'var notificationSettings: EmbedNotification.Settings? = null' $MAIN/service/GromService.kt && grep -q 'applyNotificationSettings(intent)' $MAIN/service/GromService.kt && grep -q 'fun notification(context: Context): EmbedNotification.Settings' $MAIN/embed/GromEmbed.kt && grep -q 'class EmbedNotificationTest' engine/src/test/java/app/grom/server/embed/EmbedNotificationTest.kt && grep -q 'a host that says nothing gets the engine wording' engine/src/test/java/app/grom/server/embed/EmbedNotificationTest.kt"
+
+# 97. The two buttons may not be reachable from another app (D116). The receiver
+#     is exported="false" with no filter, the PendingIntent is immutable, and the
+#     action is compared exactly — an unknown string must never become Stop,
+#     which is the destructive one.
+check "the notification buttons are same-package only and match an exact action" \
+  bash -c "grep -q 'android:name=\"app.grom.server.service.GromNotificationActions\"' $MANIFEST_ENGINE && grep -A 2 'app.grom.server.service.GromNotificationActions' $MANIFEST_ENGINE | grep -q 'android:exported=\"false\"' && ! grep -A 3 'app.grom.server.service.GromNotificationActions' $MANIFEST_ENGINE | grep -q 'intent-filter' && grep -q 'PendingIntent.getBroadcast' $MAIN/service/GromService.kt && grep -q 'PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT' $MAIN/service/GromService.kt && grep -q 'class GromNotificationActions : BroadcastReceiver()' $MAIN/service/GromNotificationActions.kt && grep -q 'NotificationAction.decide(intent?.action)' $MAIN/service/GromNotificationActions.kt && grep -q 'else -> Command.IGNORE_UNKNOWN' $MAIN/embed/NotificationAction.kt && ! grep -q 'startsWith(' $MAIN/embed/NotificationAction.kt && grep -q 'fun requestRestartFromNotification' $MAIN/service/GromService.kt && grep -q 'class NotificationActionTest' engine/src/test/java/app/grom/server/embed/NotificationActionTest.kt && grep -q 'a lookalike is not a stop' engine/src/test/java/app/grom/server/embed/NotificationActionTest.kt"
+
+# 98. The notification is not a status surface (D116). It draws the host's
+#     strings and the engine's constants, so there is no path by which a token,
+#     port, path or error reaches the most glanceable surface Android has. The
+#     wording may not live in the secret store, and the check-embed host must
+#     prove a real host can set it and receive the receiver.
+check "the notification says only what the host wrote, and check-embed proves it" \
+  bash -c "grep -q 'setContentTitle(settings.title)' $MAIN/service/GromService.kt && ! sed -n '/private fun buildNotification/,/^    }/p' $MAIN/service/GromService.kt | grep -qE 'runtime\.|token|lastError|filesDir|password' && grep -q 'settings.text' $MAIN/service/GromService.kt && grep -q 'KEY_NOTIFY_TITLE' $MAIN/service/GromPrefs.kt && grep -q 'notificationTitle' tools/check-embed && grep -q 'GromNotificationActions' tools/check-embed && grep -q 'notificationControls = copy.controls' examples/embedded/src/main/java/app/grom/examples/embedded/EmbedExample.kt && grep -q 'controls = true' examples/embedded/src/main/java/app/grom/examples/embedded/EmbedExample.kt && grep -q 'the notification is the host' examples/embedded/src/test/java/app/grom/examples/embedded/EmbedExampleTest.kt && grep -q '3.4.2 The notification' docs/TWO-IN-ONE.md && grep -q 'The foreground notification speaks for your app' docs/EMBEDDING.md && grep -q 'D116' docs/000-decisions.md"
+
+# 99. A restart from the notification must be able to restart (D116). The
+#     runtime's supervisor executor is shut down by stop(), and rebuilding the
+#     runtime in place is the only way a notification can bring a server back
+#     on Android 12+ — so the second start needs a live executor. A `val`
+#     executor makes the first Restart tap fail with a rejected task, after the
+#     listeners are already bound: a failure reachable only through the one path
+#     nobody had taken.
+check "a restart from the notification can actually restart the runtime" \
+  bash -c "grep -q 'private var scheduler: ScheduledExecutorService = newScheduler()' $MAIN/ServerRuntime.kt && grep -q 'fun newScheduler(): ScheduledExecutorService' $MAIN/ServerRuntime.kt && grep -q 'if (scheduler.isShutdown) scheduler = newScheduler()' $MAIN/ServerRuntime.kt && grep -q 'runtime.stop()' $MAIN/service/GromService.kt && grep -q 'runtime.start()' $MAIN/service/GromService.kt && grep -q 'grom-notification-restart' $MAIN/service/GromService.kt && grep -q 'lastActionFailed = !started' $MAIN/service/GromService.kt && grep -q 'grom_engine_notification_restart_failed' $MAIN/service/GromService.kt && grep -q 'fun requestRestartFromNotification' $MAIN/service/GromService.kt && grep -q 'if (!GromService.requestRestartFromNotification())' $MAIN/service/GromNotificationActions.kt && grep -q 'D116' docs/000-decisions.md"
+
 # 95. The difference between the profiles is a manifest, so the gate measures a
 #     manifest (D115): it builds a core host *and* merges a mesh host, then
 #     asserts both directions. A core host that quietly kept Bluetooth would be

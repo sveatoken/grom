@@ -111,6 +111,35 @@ class EmbedExampleTest {
         assertTrue(message.text.contains("SecurityException"))
     }
 
+    // ---------------------------------------------------------- notification
+
+    @Test
+    fun `the notification is the host's, not the engine's default`() {
+        val copy = EmbedExample.notification()
+        // D116: the operator must read this app's name, not Grom's.
+        assertNotEquals("Grom server", copy.channel)
+        assertNotEquals("Grom is running", copy.title)
+        assertTrue(copy.title.contains("Embed demo"))
+        assertTrue(copy.channel.isNotBlank())
+        assertTrue(copy.text.isNotBlank())
+    }
+
+    @Test
+    fun `the host offers a way to stop the server from the notification`() {
+        // The one control an operator needs when they have forgotten which app
+        // started the server; off by default in the engine, on here.
+        assertTrue(EmbedExample.notification().controls)
+    }
+
+    @Test
+    fun `the notification text fits the collapsed layout`() {
+        val copy = EmbedExample.notification()
+        assertTrue("a long title is truncated on screen", copy.title.length <= 64)
+        assertTrue("a long text is truncated on screen", copy.text.length <= 120)
+        assertFalse(copy.title.contains('\n'))
+        assertFalse(copy.text.contains('\n'))
+    }
+
     // ------------------------------------------------------------- health
 
     @Test
