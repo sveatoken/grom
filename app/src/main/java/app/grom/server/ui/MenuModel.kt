@@ -42,6 +42,7 @@ object MenuModel {
     const val KEY_NOSTR: String = "nostr"
     const val KEY_AI: String = "ai"
     const val KEY_PROJECTS: String = "projects"
+    const val KEY_APPS: String = "apps"
     const val KEY_ALERTS: String = "alerts"
     const val KEY_ACCESS: String = "access"
     const val KEY_RUNTIME: String = "runtime"
@@ -73,6 +74,7 @@ object MenuModel {
             MenuEntry(KEY_NOSTR, R.string.ui_nostr_lightning, R.string.menu_nostr_sub),
             MenuEntry(KEY_AI, R.string.ui_ai, R.string.menu_ai_sub),
             MenuEntry(KEY_PROJECTS, R.string.ui_projects, R.string.menu_projects_sub),
+            MenuEntry(KEY_APPS, R.string.ui_apps, R.string.menu_apps_sub),
             MenuEntry(KEY_ALERTS, R.string.ui_alerts, R.string.menu_alerts_sub),
             MenuEntry(KEY_ACCESS, R.string.ui_public_access, R.string.menu_access_sub),
             MenuEntry(KEY_RUNTIME, R.string.ui_runtime_section, R.string.menu_runtime_sub),
@@ -94,6 +96,7 @@ object MenuModel {
         KEY_NOSTR -> R.string.ui_nostr_lightning
         KEY_AI -> R.string.ui_ai
         KEY_PROJECTS -> R.string.ui_projects
+        KEY_APPS -> R.string.ui_apps
         KEY_ALERTS -> R.string.ui_alerts
         KEY_ACCESS -> R.string.ui_public_access
         KEY_RUNTIME -> R.string.ui_runtime_section

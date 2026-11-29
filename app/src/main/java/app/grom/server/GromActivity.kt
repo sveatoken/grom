@@ -54,6 +54,7 @@ import app.grom.server.superserver.nostr.RemoteBridgeHint
 import app.grom.server.superserver.plugins.ai.AiProviderKind
 import app.grom.server.superserver.plugins.lightning.ExternalNodeKind
 import app.grom.server.superserver.plugins.lightning.ExternalNodeRef
+import app.grom.server.ui.AppsModel
 import app.grom.server.ui.DashboardModel
 import app.grom.server.ui.DoctorModel
 import app.grom.server.ui.FactsRow
@@ -142,6 +143,13 @@ class GromActivity : Activity() {
     private lateinit var runtimeTitle: TextView
     private lateinit var runtimeDetail: TextView
     private lateinit var bootValue: TextView
+
+    // Hosted programs (D126-D130). The section re-renders only when the
+    // published document changes, so a running program cannot flicker.
+    private lateinit var appsSummary: TextView
+    private lateinit var appsRuntime: TextView
+    private lateinit var appsList: LinearLayout
+    private var lastAppsSignature: String? = null
 
     private val superStore by lazy { SuperServerConfigStore(File(filesDir, "grom")) }
     private val secretBox by lazy { AndroidKeystoreSecretBox() }
@@ -480,6 +488,7 @@ class GromActivity : Activity() {
         panel(MenuModel.KEY_INVITE) { buildInviteSection(it) }
         panel(MenuModel.KEY_HELP) { buildHelpSection(it) }
         if (!BuildConfig.GROMSERVER) return
+        panel(MenuModel.KEY_APPS) { buildAppsSection(it) }
         panel(MenuModel.KEY_RUNTIME) { buildRuntimeSection(it) }
         panel(MenuModel.KEY_DOCTOR) { buildDoctorSection(it) }
         panel(MenuModel.KEY_SSH) { buildSshSection(it) }
@@ -4756,6 +4765,294 @@ class GromActivity : Activity() {
         handler.postDelayed({ refreshNow() }, 300)
     }
 
+    // ------------------------------------------------------------ hosted apps
+
+    /**
+     * Hosted Node programs (D126).
+     *
+     * The section is a view of the server's own document: every lamp is a
+     * measurement, and an action is one exact word sent to the manager. The
+     * screen never decides that a program is healthy or that a port is free.
+     */
+    private fun buildAppsSection(body: LinearLayout) {
+        body.addView(text(getString(R.string.apps_hint), 12f, palette.muted))
+        body.addView(gap(10))
+        appsRuntime = text("", 12f, palette.muted)
+        body.addView(appsRuntime)
+        appsSummary = text("", 13f, palette.muted)
+        body.addView(gap(2))
+        body.addView(appsSummary)
+        body.addView(divider(palette))
+        appsList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(appsList)
+        body.addView(divider(palette))
+        body.addView(
+            actionRow(getString(R.string.apps_add), getString(R.string.apps_add_sub), palette) {
+                showAddAppDialog()
+            }
+        )
+    }
+
+    private fun renderApps() {
+        if (!::appsList.isInitialized) return
+        val block = status?.get("apps") as? Map<*, *>
+        val view = AppsModel.view(block) { state -> appsStateLabel(state) }
+        val signature = view.rows.joinToString("|") {
+            "${it.id}:${it.state}:${it.port}:${it.lamp}:${it.secretUnreadable.size}"
+        } + "|" + view.runtimeMissing + "|" + view.loadError + "|" + view.wakeLock
+        if (signature == lastAppsSignature) return
+        lastAppsSignature = signature
+
+        appsSummary.text = view.summary
+        val note = when {
+            view.runtimeMissing -> getString(R.string.apps_runtime_missing)
+            view.loadError != null -> getString(R.string.apps_load_error, view.loadError)
+            view.wakeLock -> getString(R.string.apps_awake)
+            else -> ""
+        }
+        appsRuntime.text = note
+        appsRuntime.visibility = if (note.isEmpty()) View.GONE else View.VISIBLE
+
+        appsList.removeAllViews()
+        if (view.rows.isEmpty()) {
+            appsList.addView(
+                text(getString(R.string.apps_empty), 13f, palette.muted).apply {
+                    setPadding(0, dp(10), 0, dp(10))
+                }
+            )
+        }
+        for (row in view.rows) {
+            val line = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(10), 0, dp(10))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { showAppDialog(row) }
+            }
+            line.addView(lampView(row.lamp, palette))
+            line.addView(gap(10))
+            val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            column.addView(text(row.title, 15f, palette.onSurface))
+            column.addView(text(row.detail, 11f, palette.muted))
+            line.addView(column)
+            appsList.addView(line)
+            appsList.addView(divider(palette))
+        }
+    }
+
+    private fun appsStateLabel(state: String): String = when (state) {
+        "RUNNING" -> getString(R.string.apps_state_running)
+        "STARTING" -> getString(R.string.apps_state_starting)
+        "STOPPING" -> getString(R.string.apps_state_stopping)
+        "STOPPED" -> getString(R.string.apps_state_stopped)
+        "BACKOFF" -> getString(R.string.apps_state_backoff)
+        "QUARANTINED" -> getString(R.string.apps_state_quarantined)
+        else -> state
+    }
+
+    private fun showAppDialog(row: AppsModel.Row) {
+        val labels = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+        if (row.state == "RUNNING" || row.state == "BACKOFF") {
+            labels.add(getString(R.string.apps_action_stop))
+            actions.add { appAction(getString(R.string.apps_action_stop), row.id, "stop") }
+        } else {
+            labels.add(getString(R.string.apps_action_start))
+            actions.add { appAction(getString(R.string.apps_action_start), row.id, "start") }
+        }
+        labels.add(getString(R.string.apps_action_restart))
+        actions.add { appAction(getString(R.string.apps_action_restart), row.id, "restart") }
+        labels.add(getString(R.string.apps_action_logs))
+        actions.add { showAppLogs(row.id) }
+        labels.add(getString(R.string.apps_action_backup))
+        actions.add { appBackup(row.id, false) }
+        labels.add(getString(R.string.apps_action_backup_code))
+        actions.add { appBackup(row.id, true) }
+        labels.add(getString(R.string.apps_action_restore))
+        actions.add { showAppBackups(row.id) }
+        labels.add(getString(R.string.apps_action_uninstall))
+        actions.add { confirmUninstall(row.id, row.title) }
+
+        AlertDialog.Builder(this)
+            .setTitle(row.title)
+            .setItems(labels.toTypedArray()) { _, which -> actions[which]() }
+            .setNegativeButton(R.string.apps_no, null)
+            .show()
+    }
+
+    private fun appAction(label: String, id: String, action: String) {
+        val body = Json.encode(mapOf("id" to id, "action" to action))
+        appsCall(label, body) { server, json -> server.appsActionJson(json) }
+    }
+
+    private fun appBackup(id: String, includeCode: Boolean) {
+        val body = Json.encode(mapOf("id" to id, "includeCode" to includeCode))
+        appsCall(getString(R.string.apps_action_backup), body) { server, json ->
+            server.appsBackupJson(json)
+        }
+    }
+
+    private fun showAppLogs(id: String) {
+        val server = client.server
+        if (server == null) {
+            toast(getString(R.string.toast_not_bound, getString(R.string.apps_action_logs)))
+            return
+        }
+        val body = Json.encode(mapOf("id" to id, "limit" to 200))
+        Thread {
+            val doc = runCatching { server.appsLogsJson(body) }.getOrNull()
+            val lines = (JsonParser.parseObjectOrNull(doc ?: "")?.get("lines") as? List<*>)
+                ?.mapNotNull { it as? Map<*, *> }
+                ?.mapNotNull { it["text"] as? String }
+                ?: emptyList()
+            runOnUiThread {
+                AlertDialog.Builder(this)
+                    .setTitle(getString(R.string.apps_logs_title, id))
+                    .setMessage(
+                        if (lines.isEmpty()) getString(R.string.apps_logs_empty)
+                        else lines.joinToString("\n")
+                    )
+                    .setPositiveButton(R.string.apps_close, null)
+                    .show()
+            }
+        }.start()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun showAppBackups(id: String) {
+        val server = client.server
+        if (server == null) {
+            toast(getString(R.string.toast_not_bound, getString(R.string.apps_action_restore)))
+            return
+        }
+        val body = Json.encode(mapOf("id" to id))
+        Thread {
+            val doc = runCatching { server.appsBackupsJson(body) }.getOrNull()
+            val archives = (JsonParser.parseObjectOrNull(doc ?: "")?.get("archives") as? List<*>)
+                ?.mapNotNull { it as? Map<*, *> }
+                ?: emptyList()
+            runOnUiThread {
+                if (archives.isEmpty()) {
+                    AlertDialog.Builder(this)
+                        .setTitle(getString(R.string.apps_backups_title, id))
+                        .setMessage(getString(R.string.apps_backups_empty))
+                        .setPositiveButton(R.string.apps_close, null)
+                        .show()
+                    return@runOnUiThread
+                }
+                val labels = archives.map { raw ->
+                    val name = raw["name"] as? String ?: "?"
+                    val kb = ((raw["bytes"] as? Number)?.toLong() ?: 0L) / 1024
+                    getString(R.string.apps_backup_size, name, kb)
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(getString(R.string.apps_backups_title, id))
+                    .setItems(labels.toTypedArray()) { _, which ->
+                        val name = archives[which]["name"] as? String ?: return@setItems
+                        confirmRestore(id, name)
+                    }
+                    .setNegativeButton(R.string.apps_close, null)
+                    .show()
+            }
+        }.start()
+    }
+
+    private fun confirmRestore(id: String, name: String) {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.apps_restore_confirm_title))
+            .setMessage(getString(R.string.apps_restore_confirm_body))
+            .setPositiveButton(R.string.apps_yes) { _, _ ->
+                val body = Json.encode(mapOf("id" to id, "name" to name, "replace" to true))
+                appsCall(getString(R.string.apps_action_restore), body) { server, json ->
+                    server.appsRestoreJson(json)
+                }
+            }
+            .setNegativeButton(R.string.apps_no, null)
+            .show()
+    }
+
+    private fun confirmUninstall(id: String, title: String) {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.apps_uninstall_confirm_title, title))
+            .setMessage(getString(R.string.apps_uninstall_confirm_body))
+            .setPositiveButton(R.string.apps_yes) { _, _ ->
+                appAction(getString(R.string.apps_action_uninstall), id, "uninstall")
+            }
+            .setNegativeButton(R.string.apps_no, null)
+            .show()
+    }
+
+    private fun showAddAppDialog() {
+        val input = EditText(this).apply {
+            hint = getString(R.string.apps_add_hint)
+            setTextColor(palette.onSurface)
+            setHintTextColor(palette.muted)
+            setTextSize(12f)
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.TOP or Gravity.START
+            minLines = 6
+        }
+        val scroll = ScrollView(this).apply { addView(input) }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.apps_add)
+            .setView(scroll)
+            .setPositiveButton(R.string.apps_install) { _, _ ->
+                val body = input.text.toString().trim()
+                if (body.isEmpty()) {
+                    toast(getString(R.string.apps_refused, getString(R.string.apps_install), "EMPTY"))
+                    return@setPositiveButton
+                }
+                appsCall(getString(R.string.apps_install), body) { server, json ->
+                    server.appsInstallJson(json)
+                }
+            }
+            .setNegativeButton(R.string.apps_no, null)
+            .show()
+    }
+
+    /**
+     * Runs one hosted-program call off the UI thread.
+     *
+     * A backup of a large database is not an instant Binder call, so the
+     * screen waits for the answer and refreshes from the server instead of
+     * assuming what changed.
+     */
+    private fun appsCall(label: String, body: String, call: (IGromServer, String) -> String) {
+        val server = client.server
+        if (server == null) {
+            toast(getString(R.string.toast_not_bound, label))
+            return
+        }
+        Thread {
+            val result = runCatching { call(server, body) }
+            runOnUiThread {
+                result.fold(
+                    onSuccess = { doc ->
+                        val map = JsonParser.parseObjectOrNull(doc)
+                        val ok = map?.get("ok") != false
+                        if (ok) {
+                            toast(getString(R.string.toast_ok, label))
+                        } else {
+                            val code = (map?.get("code") as? String) ?: "?"
+                            toast(getString(R.string.apps_refused, label, code))
+                        }
+                        refreshNow()
+                    },
+                    onFailure = { failure ->
+                        toast(
+                            getString(
+                                R.string.toast_error,
+                                label,
+                                failure.message ?: failure.javaClass.simpleName
+                            )
+                        )
+                    }
+                )
+            }
+        }.start()
+    }
+
     // -------------------------------------------------------------------- render
 
     /**
@@ -4801,6 +5098,7 @@ class GromActivity : Activity() {
             renderFleet()
             renderDoctor()
             renderAi()
+            renderApps()
         }
         val dashboard = DashboardModel.build(status)
         renderServing(dashboard)

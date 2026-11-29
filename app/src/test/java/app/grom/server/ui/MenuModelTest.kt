@@ -31,6 +31,7 @@ class MenuModelTest {
                 MenuModel.KEY_NOSTR,
                 MenuModel.KEY_AI,
                 MenuModel.KEY_PROJECTS,
+                MenuModel.KEY_APPS,
                 MenuModel.KEY_ALERTS,
                 MenuModel.KEY_ACCESS,
                 MenuModel.KEY_RUNTIME,

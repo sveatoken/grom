@@ -194,6 +194,46 @@
     <string name="toast_bridge_invalid">That hint is too long or looks like a secret</string>
     <string name="toast_config_copied">Config copied \u2014 no secrets included</string>
 
+    <!-- Hosted Node programs (D126-D130). -->
+    <string name="ui_apps">Hosted apps</string>
+    <string name="menu_apps_sub">Node programs this server runs</string>
+    <string name="apps_hint">Each program owns a directory, an environment, a port and a database. A crash is retried with backoff; a program that keeps crashing is quarantined instead of looping.</string>
+    <string name="apps_empty">No programs installed</string>
+    <string name="apps_add">Install a program</string>
+    <string name="apps_add_sub">Paste a definition</string>
+    <string name="apps_add_hint">{&quot;id&quot;:&quot;wallet-api&quot;,&quot;title&quot;:&quot;Wallet API&quot;,&quot;entry&quot;:&quot;main.js&quot;,&quot;backend&quot;:&quot;sqlite&quot;,&quot;secretEnv&quot;:[&quot;API_KEY&quot;],&quot;env&quot;:{&quot;API_KEY&quot;:&quot;…&quot;}}</string>
+    <string name="apps_install">Install</string>
+    <string name="apps_close">Close</string>
+    <string name="apps_yes">Yes, continue</string>
+    <string name="apps_no">Cancel</string>
+    <string name="apps_runtime_missing">The Node runtime is missing from this build, so no program can start.</string>
+    <string name="apps_load_error">The registry could not be read (%1$s). Nothing was replaced.</string>
+    <string name="apps_awake">Keeping the CPU awake while a program runs.</string>
+    <string name="apps_state_running">running</string>
+    <string name="apps_state_starting">starting</string>
+    <string name="apps_state_stopping">stopping</string>
+    <string name="apps_state_stopped">stopped</string>
+    <string name="apps_state_backoff">retrying</string>
+    <string name="apps_state_quarantined">quarantined</string>
+    <string name="apps_action_start">Start</string>
+    <string name="apps_action_stop">Stop</string>
+    <string name="apps_action_restart">Restart</string>
+    <string name="apps_action_logs">Logs</string>
+    <string name="apps_action_backup">Back up data</string>
+    <string name="apps_action_backup_code">Back up data and code</string>
+    <string name="apps_action_restore">Restore a backup</string>
+    <string name="apps_action_uninstall">Uninstall</string>
+    <string name="apps_logs_title">Log \u2014 %1$s</string>
+    <string name="apps_logs_empty">The program has not written a line yet.</string>
+    <string name="apps_backups_title">Backups \u2014 %1$s</string>
+    <string name="apps_backups_empty">No backups yet.</string>
+    <string name="apps_backup_size">%1$s \u00b7 %2$d KB</string>
+    <string name="apps_restore_confirm_title">Restore this backup?</string>
+    <string name="apps_restore_confirm_body">The program is stopped first, and its current data is replaced by the archive.</string>
+    <string name="apps_uninstall_confirm_title">Uninstall %1$s?</string>
+    <string name="apps_uninstall_confirm_body">Its directory, its data and its logs are deleted. Back up first if you want to keep the data.</string>
+    <string name="apps_refused">%1$s: refused (%2$s)</string>
+
     <!-- Dashboard and collapsible sections (D56). -->
     <string name="ui_serving">Now serving</string>
     <string name="serve_control">Control plane</string>
