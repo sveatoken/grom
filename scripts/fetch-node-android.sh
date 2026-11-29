@@ -42,13 +42,20 @@ AGENT_SCRIPT="agent/grom-agent.js"
 # Pinned provenance. Every package is a bionic aarch64 build from the Termux
 # main repository (MIT/OpenSSL/ICU/Unicode/SQLite/zlib/BSD licences — see
 # docs/THIRD-PARTY.md). The checksums pin what --verify then executes.
+#
+# Termux keeps only the current pool file, so a pinned version can 404 the day
+# upstream rebuilds. When that happens the pin is moved forward deliberately and
+# the assembled runtime is diffed before it ships — never a floating version.
+# libsqlite 3.54.1-1 -> -2 (2026-11): upstream dropped a misnamed
+# `libsqlite3.54.1.so`; `libsqlite3.so.3.54.1` is byte-identical between the
+# two, so the shipped runtime does not change.
 PACKAGES=(
   "nodejs-lts_24.22.3_aarch64.deb|pool/main/n/nodejs-lts/nodejs-lts_24.22.3_aarch64.deb|80edcc73db025db0baa09be27e3d65a16e6f2a72ab925f1873a1b808ab857c28"
   "libc++_30_aarch64.deb|pool/main/libc/libc++/libc++_30_aarch64.deb|53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca"
   "openssl_1:3.6.5_aarch64.deb|pool/main/o/openssl/openssl_1:3.6.5_aarch64.deb|a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b"
   "c-ares_1.34.9_aarch64.deb|pool/main/c/c-ares/c-ares_1.34.9_aarch64.deb|623d84855e176f3f2a415d24c0e1d2f529356f4b5439bb3313e6d7ff0da4585c"
   "libicu_79.1_aarch64.deb|pool/main/libi/libicu/libicu_79.1_aarch64.deb|83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c"
-  "libsqlite_3.54.1-1_aarch64.deb|pool/main/libs/libsqlite/libsqlite_3.54.1-1_aarch64.deb|661fb995f7215845007b222a85266ae99d9443e87e0604f8677edfd738e6b81a"
+  "libsqlite_3.54.1-2_aarch64.deb|pool/main/libs/libsqlite/libsqlite_3.54.1-2_aarch64.deb|3f6368dbaa1faf4d6edf2844f6312d5eea25ebf1aea5912bd5cf622f7cb0083c"
   "zlib_1.4_aarch64.deb|pool/main/z/zlib/zlib_1.4_aarch64.deb|e3027565ae50bcd8ba5113c988b589754ae192c9cc3e6afbe3e4ed7c06b2598e"
 )
 REPO_URL="${REPO_URL:-https://packages.termux.dev/apt/termux-main}"
