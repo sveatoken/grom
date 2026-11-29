@@ -229,7 +229,19 @@ class ServerRuntime(
         logger = { line -> log(line) }
     )
 
-    private val scheduler: ScheduledExecutorService =
+    /**
+     * The supervisor executor, which [stop] shuts down (D66-era rule: nothing
+     * outlives the service).
+     *
+     * A `var` because the runtime can be started again in the same process
+     * (D116's notification `Restart`). It used to be a `val`, so a second
+     * `start()` on the same instance scheduled onto a terminated executor and
+     * threw `RejectedExecutionException` — a failure that could only happen
+     * through the one path nobody had taken, which is why no test had seen it.
+     */
+    private var scheduler: ScheduledExecutorService = newScheduler()
+
+    private fun newScheduler(): ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "grom-supervisor").apply { isDaemon = true }
         }
@@ -357,6 +369,11 @@ class ServerRuntime(
             runCatching { mesh.start() }
                 .onFailure { log("mesh start failed: ${it.javaClass.simpleName}") }
 
+            // D116: `stop()` shuts this executor down so nothing outlives the
+            // service, and a notification `Restart` starts the runtime again in
+            // the same process. Scheduling onto the terminated executor would
+            // throw here, after the listeners were already bound.
+            if (scheduler.isShutdown) scheduler = newScheduler()
             scheduler.scheduleWithFixedDelay({ tick() }, TICK_MS, TICK_MS, TimeUnit.MILLISECONDS)
 
             if (!policy.isQuarantined()) {

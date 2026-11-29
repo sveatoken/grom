@@ -1,8 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Notification copy owned by the engine, so an embedding host gets a
-         legible foreground-service notification without supplying its own. -->
+         legible foreground-service notification without supplying its own.
+         A host may replace the first three with its own words (D116); the two
+         action labels and the failure line are the engine's, because they
+         describe what the buttons do to the server, not whose app it is. -->
     <string name="grom_engine_notification_channel">Grom server</string>
     <string name="grom_engine_notification_title">Grom is running</string>
     <string name="grom_engine_notification_text">Local server \u00b7 control plane on loopback</string>
+
+    <!-- Notification actions (D116). Short labels: Android truncates them. -->
+    <string name="grom_engine_notification_stop">Stop</string>
+    <string name="grom_engine_notification_restart">Restart</string>
+
+    <!-- Drawn in place of the host's text only when a restart asked for from the
+         notification did not come back. It names no exception and no path: the
+         operator's next step is the app, where the Doctor has the detail. -->
+    <string name="grom_engine_notification_restart_failed">Restart failed \u2014 open the app for details</string>
 </resources>

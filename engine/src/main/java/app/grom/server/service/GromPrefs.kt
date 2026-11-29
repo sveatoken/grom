@@ -3,6 +3,7 @@ package app.grom.server.service
 
 import android.content.Context
 import app.grom.server.core.BindPolicy
+import app.grom.server.embed.EmbedNotification
 
 /**
  * Small typed wrapper over the app preferences (D14, D23, S3-R026…S3-R028).
@@ -16,6 +17,22 @@ object GromPrefs {
     private const val KEY_PORT = "port"
     private const val KEY_QUARANTINED = "quarantined"
     private const val KEY_QUARANTINE_REASON = "quarantine_reason"
+
+    /**
+     * The host's notification wording (D116).
+     *
+     * Stored here, and not only on the start intent, because a sticky restart
+     * arrives with a `null` intent: without a durable copy, a restarted server
+     * would silently fall back to "Grom is running" inside somebody else's app.
+     * These four keys are **not secrets** — the host writes them, the operator
+     * reads them on screen, and by contract they never contain a credential
+     * (`docs/TWO-IN-ONE.md` §3.4.2). The token lives in
+     * [app.grom.server.store.SecureStore].
+     */
+    private const val KEY_NOTIFY_CHANNEL = "notification.channel"
+    private const val KEY_NOTIFY_TITLE = "notification.title"
+    private const val KEY_NOTIFY_TEXT = "notification.text"
+    private const val KEY_NOTIFY_CONTROLS = "notification.controls"
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -56,5 +73,47 @@ object GromPrefs {
             .putBoolean(KEY_QUARANTINED, reason != null)
             .putString(KEY_QUARANTINE_REASON, reason)
             .apply()
+    }
+
+    /**
+     * The host's notification request, as stored (D116).
+     *
+     * Only fields a host actually supplied are present; the rest are `null`, so
+     * the engine default applies. Nothing is sanitised here — [EmbedNotification]
+     * cleans on the way in and on the way out, so a value written by an older
+     * build is still safe to draw.
+     */
+    fun notification(context: Context): EmbedNotification.HostValues {
+        val prefs = prefs(context)
+        return EmbedNotification.HostValues(
+            channelTitle = prefs.getString(KEY_NOTIFY_CHANNEL, null),
+            title = prefs.getString(KEY_NOTIFY_TITLE, null),
+            text = prefs.getString(KEY_NOTIFY_TEXT, null),
+            controls = if (prefs.contains(KEY_NOTIFY_CONTROLS)) {
+                prefs.getBoolean(KEY_NOTIFY_CONTROLS, false)
+            } else {
+                null
+            }
+        )
+    }
+
+    /**
+     * Persists a host's notification request, field by field.
+     *
+     * A `null` field removes its key instead of writing an empty string: "the
+     * host did not say" and "the host said blank" resolve to the same text, but
+     * only the first keeps the door open for an engine default to change.
+     */
+    fun saveNotification(context: Context, values: EmbedNotification.HostValues) {
+        val editor = prefs(context).edit()
+        if (values.channelTitle == null) editor.remove(KEY_NOTIFY_CHANNEL)
+        else editor.putString(KEY_NOTIFY_CHANNEL, values.channelTitle)
+        if (values.title == null) editor.remove(KEY_NOTIFY_TITLE)
+        else editor.putString(KEY_NOTIFY_TITLE, values.title)
+        if (values.text == null) editor.remove(KEY_NOTIFY_TEXT)
+        else editor.putString(KEY_NOTIFY_TEXT, values.text)
+        if (values.controls == null) editor.remove(KEY_NOTIFY_CONTROLS)
+        else editor.putBoolean(KEY_NOTIFY_CONTROLS, values.controls)
+        editor.apply()
     }
 }

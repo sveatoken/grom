@@ -4,6 +4,7 @@ package app.grom.server.embed
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import app.grom.engine.R
 import app.grom.server.core.BindPolicy
 import app.grom.server.core.BindResolution
 import app.grom.server.core.ControlPort
@@ -113,7 +114,31 @@ object GromEmbed {
          * The version of the consent notice the host showed (D88). Empty means
          * the host does not version its notice — the pre-D88 behaviour.
          */
-        val noticeVersion: String = ""
+        val noticeVersion: String = "",
+        /**
+         * The wording of the foreground notification (D116).
+         *
+         * Until D116 the notification said "Grom is running" inside every
+         * embedding application, and there was no way to stop the server from
+         * it. All four fields are nullable and follow the same convention as
+         * [controlPort]: `null` keeps what was stored (or the engine default), a
+         * value replaces it for this and later starts, and a blank string resets
+         * the field to the engine default. A host that passes nothing keeps
+         * exactly the notification it had.
+         *
+         * The text is drawn, not interpreted: it is trimmed, whitespace-collapsed
+         * and capped by [EmbedNotification], so a long string cannot bury the
+         * title. By contract it carries **no credential** — the engine never puts
+         * one there either, and the token has no path into a notification.
+         *
+         * [notificationControls] adds `Stop` and `Restart` buttons. Off by
+         * default, because a button an operator cannot explain is worse than no
+         * button.
+         */
+        val notificationChannel: String? = null,
+        val notificationTitle: String? = null,
+        val notificationText: String? = null,
+        val notificationControls: Boolean? = null
     )
 
     /**
@@ -244,6 +269,29 @@ object GromEmbed {
         return true
     }
 
+    // --------------------------------------------------------- notification (D116)
+
+    /**
+     * The notification wording that will be drawn, resolved from what the host
+     * stored and the engine defaults.
+     *
+     * A host can show this on its own screen ("while it runs you will see …") so
+     * the sentence in the settings and the sentence in the notification cannot
+     * disagree. It reflects what is stored, which is what a sticky restart will
+     * also use.
+     */
+    fun notification(context: Context): EmbedNotification.Settings {
+        val app = context.applicationContext
+        return EmbedNotification.resolve(
+            GromPrefs.notification(app),
+            EmbedNotification.Defaults(
+                channelTitle = app.getString(R.string.grom_engine_notification_channel),
+                title = app.getString(R.string.grom_engine_notification_title),
+                text = app.getString(R.string.grom_engine_notification_text)
+            )
+        )
+    }
+
     // --------------------------------------------------------------- start-on-boot
 
     /** Whether the server is allowed to start after a reboot (D14, D113). */
@@ -328,6 +376,35 @@ object GromEmbed {
 
         val intent = Intent(app, GromService::class.java)
         if (optedIn) intent.putExtra(GromService.EXTRA_DATA_PLANE_PORT, dataChoice.port)
+
+        // D116: the notification wording is persisted and sent with the start.
+        // Persisted because a sticky restart arrives with no intent, and sent
+        // because an explicit start must apply the new wording immediately (a
+        // delivery to an already-running service replaces it without a restart).
+        val notifyRequest = EmbedNotification.HostValues(
+            channelTitle = options?.notificationChannel,
+            title = options?.notificationTitle,
+            text = options?.notificationText,
+            controls = options?.notificationControls
+        )
+        if (notifyRequest.hasAny()) {
+            // Merged, never written raw: `saveNotification` removes a key for a
+            // null field, so saving a request that names one field alone would
+            // erase the others a previous start stored.
+            GromPrefs.saveNotification(app, notifyRequest.over(GromPrefs.notification(app)))
+            options?.notificationChannel?.let {
+                intent.putExtra(GromService.EXTRA_NOTIFICATION_CHANNEL, it)
+            }
+            options?.notificationTitle?.let {
+                intent.putExtra(GromService.EXTRA_NOTIFICATION_TITLE, it)
+            }
+            options?.notificationText?.let {
+                intent.putExtra(GromService.EXTRA_NOTIFICATION_TEXT, it)
+            }
+            options?.notificationControls?.let {
+                intent.putExtra(GromService.EXTRA_NOTIFICATION_CONTROLS, it)
+            }
+        }
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 app.startForegroundService(intent)

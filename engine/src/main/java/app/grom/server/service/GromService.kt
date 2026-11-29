@@ -8,13 +8,18 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import app.grom.engine.R
 import app.grom.server.ServerRuntime
+import app.grom.server.embed.EmbedNotification
+import app.grom.server.embed.NotificationAction
 import app.grom.server.http.ApiException
 import app.grom.server.http.Json
 import app.grom.server.http.JsonParser
@@ -36,19 +41,49 @@ class GromService : Service() {
     private lateinit var runtime: ServerRuntime
     private var foregroundStarted = false
 
+    /**
+     * The notification wording currently drawn (D116).
+     *
+     * Resolved once per start (and again after a control action), from the
+     * host's request layered over the engine defaults. Never derived from
+     * runtime state: a token, a port or an error message has no path into the
+     * notification text.
+     */
+    @Volatile
+    private var notificationSettings: EmbedNotification.Settings? = null
+
+    /**
+     * Set when a `Restart` from the notification did not bring the server back.
+     *
+     * The host's own text is replaced by one engine sentence then, because
+     * leaving "your app is running" above a runtime that is not running is the
+     * same class of lie the Doctor rules exist to prevent. It carries no
+     * exception text: the app screen has the detail.
+     */
+    @Volatile
+    private var lastActionFailed = false
+
     override fun onCreate() {
         super.onCreate()
+        instance = this
         runtime = ServerRuntime(applicationContext, logSink = { line -> Log.i(TAG, line) })
         // The run marker (D83). Written before the service becomes foreground so
         // a process that dies during startup is still counted: this is one file
         // write, not a timer, and it is the only fact Doctor has to remember.
         runCatching { runtime.beginRunSession() }
             .onFailure { Log.w(TAG, "doctor marker could not be written") }
+        // D116: the durable copy, because `onCreate` has no intent — a sticky
+        // restart arrives with none and must still show the host's wording.
+        applyNotificationSettings(null)
         startForegroundSafely()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // D116: a start delivered to a running service replaces the wording, so
+        // a host that changed its notification sees it without a restart.
+        applyNotificationSettings(intent)
         startForegroundSafely()
+        refreshNotification()
         // D113: the host resolved the data plane port before asking for the
         // service, so the choice arrives with the start. It is applied *before*
         // `runtime.start()`: a fresh start then binds the chosen port once, and
@@ -105,6 +140,7 @@ class GromService : Service() {
     }
 
     override fun onDestroy() {
+        instance = null
         runtime.stop()
         servingPort = -1
         // A clean stop is recorded before the notification flush so the marker is
@@ -520,25 +556,85 @@ class GromService : Service() {
         }
     }
 
-    private fun startForegroundSafely() {
-        if (foregroundStarted) return
+    // ------------------------------------------------- notification (D116)
+
+    /** The engine's own defaults, read once per call so a resource change is seen. */
+    private fun notificationDefaults(): EmbedNotification.Defaults =
+        EmbedNotification.Defaults(
+            channelTitle = getString(R.string.grom_engine_notification_channel),
+            title = getString(R.string.grom_engine_notification_title),
+            text = getString(R.string.grom_engine_notification_text)
+        )
+
+    /**
+     * Merges the start's extras over what was stored, then resolves the wording.
+     *
+     * The extras are authoritative for *this* start (an explicit host request),
+     * and the preferences are the durable copy for the next one — which is why
+     * both exist. Only fields the host actually supplied are persisted; `null`
+     * keeps whatever was stored (D116), the same convention as the control port.
+     */
+    private fun applyNotificationSettings(intent: Intent?) {
+        val supplied = EmbedNotification.HostValues(
+            channelTitle = intent?.getStringExtra(EXTRA_NOTIFICATION_CHANNEL),
+            title = intent?.getStringExtra(EXTRA_NOTIFICATION_TITLE),
+            text = intent?.getStringExtra(EXTRA_NOTIFICATION_TEXT),
+            controls = if (intent != null && intent.hasExtra(EXTRA_NOTIFICATION_CONTROLS)) {
+                intent.getBooleanExtra(EXTRA_NOTIFICATION_CONTROLS, false)
+            } else {
+                null
+            }
+        )
+        val stored = GromPrefs.notification(this)
+        val merged = supplied.over(stored)
+        if (supplied.hasAny()) GromPrefs.saveNotification(this, merged)
+        // `null` fields are "not supplied"; resolve() fills them from the engine
+        // defaults, so the stored value and the default are never in conflict.
+        notificationSettings = EmbedNotification.resolve(merged, notificationDefaults())
+    }
+
+    private fun currentSettings(): EmbedNotification.Settings {
+        notificationSettings?.let { return it }
+        val resolved = EmbedNotification.resolve(
+            GromPrefs.notification(this),
+            notificationDefaults()
+        )
+        notificationSettings = resolved
+        return resolved
+    }
+
+    /**
+     * Builds the notification from the resolved wording and nothing else.
+     *
+     * Every string below is either the host's (cleaned by
+     * [EmbedNotification.clean]) or one of the engine's constants. No runtime
+     * value — token, port, path, error — is interpolated, so there is no code
+     * path by which the notification can leak one.
+     */
+    private fun buildNotification(): Notification {
+        val settings = currentSettings()
         val manager = getSystemService(NotificationManager::class.java)
+        // Re-creating with the same id updates the channel's visible name; it
+        // cannot change importance, which is the operator's setting, not ours.
         manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.grom_engine_notification_channel),
-                NotificationManager.IMPORTANCE_LOW
-            )
+            NotificationChannel(CHANNEL_ID, settings.channelTitle, NotificationManager.IMPORTANCE_LOW)
         )
         // The engine must not know the host's activity class. The launcher
         // intent of whichever package is running this code is the correct
         // target for both the standalone app and an embedding host.
         val launch = packageManager.getLaunchIntentForPackage(packageName)
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.grom_engine_notification_title))
-            .setContentText(getString(R.string.grom_engine_notification_text))
+            .setContentTitle(settings.title)
+            .setContentText(
+                if (lastActionFailed) {
+                    getString(R.string.grom_engine_notification_restart_failed)
+                } else {
+                    settings.text
+                }
+            )
             .setSmallIcon(R.drawable.ic_grom_engine_notification)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
         if (launch != null) {
             builder.setContentIntent(
                 PendingIntent.getActivity(
@@ -549,7 +645,95 @@ class GromService : Service() {
                 )
             )
         }
-        val notification = builder.build()
+        if (settings.controls) {
+            builder.addAction(
+                action(
+                    R.string.grom_engine_notification_stop,
+                    NotificationAction.ACTION_STOP,
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    1
+                )
+            )
+            builder.addAction(
+                action(
+                    R.string.grom_engine_notification_restart,
+                    NotificationAction.ACTION_RESTART,
+                    android.R.drawable.ic_menu_rotate,
+                    2
+                )
+            )
+        }
+        return builder.build()
+    }
+
+    /**
+     * One action button, backed by an explicit same-package broadcast.
+     *
+     * `FLAG_IMMUTABLE` means a holder of the notification cannot rewrite the
+     * action; the receiver is `exported="false"`, so nothing outside this
+     * package can deliver one either (D116).
+     */
+    private fun action(
+        label: Int,
+        actionName: String,
+        icon: Int,
+        requestCode: Int
+    ): Notification.Action {
+        val intent = Intent(this, GromNotificationActions::class.java).setAction(actionName)
+        val pending = PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        // The `Icon` overload: the `int` one is deprecated since API 23.
+        return Notification.Action.Builder(
+            Icon.createWithResource(this, icon),
+            getString(label),
+            pending
+        ).build()
+    }
+
+    /** Re-posts the notification after the wording or the runtime changed. */
+    private fun refreshNotification() {
+        if (!foregroundStarted) return
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+        }.onFailure { Log.w(TAG, "notification refresh failed: ${it.javaClass.simpleName}") }
+    }
+
+    /**
+     * Rebuilds the runtime in place, off the main thread (D116).
+     *
+     * Deliberately not "stop the service and start it again": on Android 12+ a
+     * foreground-service start from the background is refused, so that version
+     * of Restart could never bring the server back. Rebuilding the runtime keeps
+     * the service, its foreground state and the notification, and needs no
+     * exemption. The notification is refreshed when the attempt settles, with
+     * the failure line when it did not come back.
+     */
+    private fun restartRuntimeInPlace(): Boolean {
+        val thread = Thread({
+            val started = try {
+                runtime.stop()
+                runtime.start()
+                servingPort = runtime.port
+                true
+            } catch (failure: Throwable) {
+                Log.w(TAG, "restart from notification failed: ${failure.javaClass.simpleName}")
+                false
+            }
+            lastActionFailed = !started
+            mainHandler.post { refreshNotification() }
+        }, "grom-notification-restart")
+        thread.isDaemon = true
+        thread.start()
+        return true
+    }
+
+    private fun startForegroundSafely() {
+        if (foregroundStarted) return
+        val notification = buildNotification()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -564,6 +748,35 @@ class GromService : Service() {
         private const val CHANNEL_ID = "grom-server"
         private const val NOTIFICATION_ID = 47001
         private const val NOTIFY_FLUSH_MS = 2_500L
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        /**
+         * The live service, for the notification's own control buttons (D116).
+         *
+         * A service instance is a process singleton and the receiver runs in the
+         * same process, so this is not shared state between servers: it is how
+         * `Restart` reaches the runtime it must rebuild. `null` means no server
+         * is running, and then a restart is correctly ignored rather than
+         * started from the background.
+         */
+        @Volatile
+        private var instance: GromService? = null
+
+        /** Asks the running service to rebuild itself. False when none is running. */
+        fun requestRestartFromNotification(): Boolean = instance?.restartRuntimeInPlace() ?: false
+
+        /**
+         * The notification wording on the start intent (D116).
+         *
+         * They travel with the start *and* are persisted: an explicit start
+         * applies them immediately, and a sticky restart — which arrives with no
+         * intent — keeps them from [GromPrefs.notification].
+         */
+        const val EXTRA_NOTIFICATION_CHANNEL: String = "app.grom.server.extra.NOTIFICATION_CHANNEL"
+        const val EXTRA_NOTIFICATION_TITLE: String = "app.grom.server.extra.NOTIFICATION_TITLE"
+        const val EXTRA_NOTIFICATION_TEXT: String = "app.grom.server.extra.NOTIFICATION_TEXT"
+        const val EXTRA_NOTIFICATION_CONTROLS: String = "app.grom.server.extra.NOTIFICATION_CONTROLS"
 
         /**
          * The data plane port the host chose, on the start intent (D113).

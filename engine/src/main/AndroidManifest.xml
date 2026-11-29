@@ -60,5 +60,17 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="loopback-only local automation server" />
         </service>
+
+        <!--
+          The foreground notification's Stop/Restart buttons (D116).
+
+          exported="false" and no intent filter: the only sender is this
+          package's own PendingIntent, which is FLAG_IMMUTABLE. That is why the
+          notification controls need no permission and no uid check — an
+          external app has no way to deliver to this component at all.
+        -->
+        <receiver
+            android:name="app.grom.server.service.GromNotificationActions"
+            android:exported="false" />
     </application>
 </manifest>
