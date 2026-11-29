@@ -1,6 +1,7 @@
 # Grom — reaching peers over the internet, and surviving a phone
 
-This document describes the **WAN and resilience layer** added in v0.26.0:
+This document describes the **WAN and resilience layer** added in v0.26.0 and
+the **relay node and phone client** added in v0.27.0:
 what already existed, what was missing, and what is now a pure, tested
 component and what is deliberately still the operator's job.
 
@@ -253,8 +254,148 @@ nothing, never to a public default.
 
 ## 10. Enforced by
 
-`WanEndpointTest`, `RendezvousRecordTest`, `RendezvousBookTest`,
+**v0.26.0:** `WanEndpointTest`, `RendezvousRecordTest`, `RendezvousBookTest`,
 `PunchSignalTest`, `ReachabilityTest`, `MailboxEnvelopeTest`,
 `FileMailboxStoreTest`, `OutboxTest`, `ContactBookTest`, `StateSyncTest`,
 `ConnectionStateTest`, `TelemetryWindowTest`, `StoreRecoveryTest`,
 `ServerEndpointTest`, and `tools/test-policy` #100–#106.
+
+**v0.27.0:** `tools/test-relay` (27 checks over a real loopback socket),
+`WanRelayClientTest` (the phone's half against the same canonical string),
+`AnnounceSequenceTest`, and `tools/test-policy` #107–#110. The two halves are
+deliberately tested against one canonical string: a relay and a client that
+disagree about it would only fail against each other, which is the slowest
+possible way to find out.
+
+---
+
+## 11. The relay node (D123)
+
+v0.26.0 decided *that* a relay is a path and left the node to the operator. This
+is that node: `tools/grom-relay`, a single-file JDK 17 program in the same shape
+as `tools/grom-hub`. It needs one JDK and one directory — no Docker, no
+PostgreSQL, no systemd unit, no build step, no Gradle module.
+
+```bash
+tools/grom-relay --port 47010 --store ~/.grom-relay --public-url https://relay.example.com
+```
+
+It binds `127.0.0.1` by default. Anything else is refused unless you pass
+`--acknowledge-public`, because the listener speaks plain HTTP — TLS belongs in
+front of it (D47). `--print-config` prints the phone-side URL and nothing secret.
+
+### 11.1 Routes
+
+| Method | Path | Who signs | What it does |
+|---|---|---|---|
+| `POST` | `/wan/v1/rendezvous` | the record itself | publish a signed claim; highest sequence wins |
+| `GET` | `/wan/v1/rendezvous/{nodeId}` | — | read the freshest fresh claim, or 404 |
+| `POST` | `/wan/v1/signal` | the signal itself | store one `OFFER`/`ANSWER`/`CONFIRM` |
+| `GET` | `/wan/v1/signal/{sessionId}?after=N` | — | signals above a sequence |
+| `POST` | `/wan/v1/mailbox` | the sender's key | store one ciphertext envelope |
+| `GET` | `/wan/v1/mailbox/{nodeId}` | that node's key | read and prune the inbox |
+| `DELETE` | `/wan/v1/mailbox/{nodeId}/{id}` | that node's key | delete after acknowledgement |
+| `GET` | `/wan/v1/health` | — | liveness; no counters and no addresses |
+
+### 11.2 Why a mailbox call is self-certifying
+
+The relay keeps no key table. A node id **is** a hash of the public key (D117), so
+a request that carries the public key and a signature over the canonical string
+proves itself:
+
+```
+x-grom-key:         <16 hex node id>
+x-grom-public-key:  <64 hex raw key>
+x-grom-timestamp:   <unix seconds, ±300 s>
+x-grom-nonce:       <8–128 [A-Za-z0-9_-], one use per 10 minutes>
+x-grom-signature:   <base64 Ed25519 over the canonical string>
+```
+
+The canonical string is the data plane's, unchanged (D42, S5-R017):
+
+```
+grom-ed25519-v1
+<METHOD>
+<path>
+<timestamp>
+<nonce>
+<sha256hex(body)>
+```
+
+The relay refuses unless `keyId(publicKey) == x-grom-key` **and** that id matches
+the path or the envelope's sender. Registration would be a directory of identities
+that could be harvested; this has none.
+
+### 11.3 What it stores, and what it never can
+
+| Stored | Never stored |
+|---|---|
+| signed rendezvous claims (bounded 256, TTL ≤ 6 h) | a private key, seed or password |
+| punch signals (8 per session, TTL 5 min) | message plaintext (there is no field for it) |
+| ciphertext envelopes (512 per recipient, ≤ 16 MiB, TTL ≤ 24 h) | a token, a session, an audit trail of bodies |
+
+Every write is temp-then-rename with mode 0600. An acknowledgement deletes the
+message; there is no archive. A damaged `rendezvous.json` **refuses to start**
+rather than serving an empty directory (D121).
+
+### 11.4 What a hostile operator can and cannot do
+
+It can refuse, delay or drop anything, and it can withhold a newer rendezvous
+record (so a peer dials an address that no longer answers). It cannot read a
+message, cannot forge a claim or a signal for someone else's node id, and cannot
+let one node read another's inbox. This is the same trust boundary the relay's
+README has always described; the difference is that it is now executable.
+
+---
+
+## 12. The phone side: `WanRelayClient` (D125)
+
+```kotlin
+val relay = WanRelayClient(
+    baseUrl = "https://relay.example.com",
+    publicKeyHex = myPublicKeyHex,          // 64 hex
+    signer = mySigner,                      // the existing GromSigner
+    transport = UrlConnectionTransport()    // the existing seam
+)
+
+val record = RendezvousRecord.signOver(
+    seed = mySeed, nodeId = myNodeId, publicKeyHex = myPublicKeyHex,
+    endpoints = listOf(wanEndpoint), issuedAtMs = now, expiresAtMs = now + 600_000,
+    sequence = AnnounceSequence.next(lastPublished, now)
+)
+relay.publish(record.toJson())
+val theirRecord = relay.lookup(theirNodeId)
+relay.putEnvelope(envelope.toJson())
+relay.pull().forEach { envelope -> /* decrypt with the peer's key; then */ relay.ack(envelope["id"] as String) }
+```
+
+It holds no private key and adds no dependency: the same `GromTransport`,
+`GromSigner` and `canonicalString` as every other SDK call. The inbox path is
+derived from the public key, so there is no method that takes another node's id —
+reading someone else's mailbox is not expressible.
+
+The publish counter is `AnnounceSequence.next(last, nowMs)` in the engine: the
+larger of `last + 1` and the clock, so two announcements in one millisecond are
+still ordered and a phone whose clock moved backwards after a reboot cannot
+publish something the relay sees as older than what it already holds. The host
+persists `last`; the engine exposes only the rule.
+
+**Nothing in `ServerRuntime` calls the relay.** D16 stands: the phone does not
+reach out by itself. A host application, a tool or the operator drives the client
+when they choose to.
+
+### 12.1 Running it on a VPS
+
+```bash
+# on the VPS, as your own user — no root, no container
+git clone <your fork> && cd grom
+tools/grom-relay --port 47010 --store ~/.grom-relay --public-url https://relay.example.com
+
+# TLS in front, either:
+#  * Cloudflare Tunnel:  cloudflared tunnel --url http://127.0.0.1:47010
+#  * Caddy:              relay.example.com { reverse_proxy 127.0.0.1:47010 }
+```
+
+There is no inbound port to open for Cloudflare Tunnel: `cloudflared` connects out.
+With Caddy, 80/443 must be reachable. In both cases the relay itself stays on
+loopback, and the phone only ever sees `https://`.

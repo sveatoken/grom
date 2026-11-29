@@ -956,6 +956,12 @@ and Grom still opens no outbound connection on its own (D16). CGNAT is therefore
 still *solved by an outbound path the operator provides* — a reverse SSH tunnel,
 a mesh VPN, or a relay — never by binding `PUBLIC`.
 
+**v0.27.0 adds that relay as a program, still not as a phone behaviour.** D123
+makes the node `tools/grom-relay` — a single-file JDK program, loopback by
+default, no Docker/PostgreSQL/systemd — and D124/D125 give it the self-certifying
+mailbox auth and the SDK client the phone uses. Grom the *server* still does not
+call out (D16): a host or tool drives `WanRelayClient` when it chooses to.
+
 ### L.6 Test status for every row
 
 `[DEVICE]` for all of them. Nothing here has been reached from another machine

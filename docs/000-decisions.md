@@ -2585,3 +2585,62 @@ guessing a scheme would silently choose a security level, and an empty value
 falls back to nothing rather than to a public host.
 
 *Enforced by:* `ServerEndpointTest`, `tools/test-policy` #106, `docs/WAN.md`.
+
+## D123 — the relay is the operator's program, not a Grom module
+**ACCEPTED.** v0.26.0 decided *that* a relay is a path (`Reachability`), and said
+the node itself was the operator's. This decision makes that node concrete without
+turning Grom into a hosting platform: `tools/grom-relay` is a **single-file JDK 17
+program** — the same shape as `tools/grom-hub` and `tools/grom-fleet` — with one
+inbound listener, a filesystem store, and no Docker, PostgreSQL, systemd unit or
+Gradle module. It is not embedded in the phone and the phone never starts it.
+
+Binding is loopback by default and a non-loopback address is refused unless the
+operator passes `--acknowledge-public`, because the relay would otherwise be
+reachable without TLS in front of it (D47). The relay never terminates TLS.
+
+*Deliberately not done:* a central Grom relay service (a trust and cost decision,
+not code); a UDP listener for real hole-punch observation (the HTTP relay cannot
+see a UDP mapping, so `observed` stays null and the peer falls back to the relay,
+which is honest); an application-hosting runtime inside Grom (that is Phase 1B).
+
+*Enforced by:* `tools/test-relay`, `tools/test-policy` #107, `docs/WAN.md` §11.
+
+## D124 — the relay is self-certifying and ciphertext-only
+**ACCEPTED.** A node id is a hash of its Ed25519 public key, so a request that
+carries the public key plus a signature over the canonical string proves who is
+calling without a directory. The relay therefore requires five headers on a
+mailbox call — the data plane's four (`x-grom-key`, `-timestamp`, `-nonce`,
+`-signature`) plus `x-grom-public-key` — and refuses unless
+`keyId(publicKey) == x-grom-key` and the path's node id equals it. No registration
+step and no stored key table exist.
+
+A published rendezvous record and a punch signal are already signed by the
+identity they name, so those two routes need no headers; the relay verifies the
+document itself. A mailbox envelope is ciphertext by construction and the relay
+refuses a document carrying a plaintext-shaped field; a message is deleted on
+acknowledgement, never archived. A replayed nonce is refused, a timestamp outside
+±300 s is refused, and every store is written temp-then-rename, mode 0600.
+
+*Enforced by:* `tools/test-relay` (27 checks, over a real socket),
+`WanRelayClientTest`, `tools/test-policy` #108–#109.
+
+## D125 — the phone speaks the relay through the existing signed scheme
+**ACCEPTED.** The phone side is `app.grom.sdk.relay.WanRelayClient`: a normal SDK
+client that uses the same `GromTransport` and `GromSigner` as every other call, and
+the same `canonicalString` the data plane verifies. There is no new signing
+scheme and no new dependency. The client holds a public key and a signer; it never
+holds a private key, and its constructor refuses a signer whose key id does not
+match the public key.
+
+Local and remote stay one configuration value (D122): the same client talks to a
+relay on loopback, a VPS or a Cloudflare Tunnel. The inbox path is built from the
+node id derived from the public key, and no method accepts another node's id, so
+"read someone else's mailbox" is not expressible in the API.
+
+*Deliberately not done:* an automatic announcer inside `ServerRuntime` (D16: the
+phone does not call out by itself; a host or tool drives the client); a background
+timer (nothing new ticks); and a persistent publisher sequence store (the engine
+exposes `AnnounceSequence.next`; the host persists the value it owns).
+
+*Enforced by:* `WanRelayClientTest`, `AnnounceSequenceTest`, `tools/test-policy`
+#110, `docs/WAN.md` §12.

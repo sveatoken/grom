@@ -715,6 +715,39 @@ check "a damaged required store refuses to start instead of starting empty" \
 check "the client endpoint is configuration and a bare host is refused" \
   bash -c "grep -q 'data class ServerEndpoint' sdk/src/main/java/app/grom/sdk/connect/ServerEndpoint.kt && grep -q 'fun local(port: Int = DEFAULT_LOCAL_PORT)' sdk/src/main/java/app/grom/sdk/connect/ServerEndpoint.kt && grep -q 'text.startsWith(\"local:\", ignoreCase = true)' sdk/src/main/java/app/grom/sdk/connect/ServerEndpoint.kt && grep -q 'return runCatching { remote(text) }.getOrNull()' sdk/src/main/java/app/grom/sdk/connect/ServerEndpoint.kt && grep -q 'val text = raw?.trim().orEmpty()' sdk/src/main/java/app/grom/sdk/connect/ServerEndpoint.kt && grep -q 'class ServerEndpointTest' sdk/src/test/java/app/grom/sdk/connect/ServerEndpointTest.kt && grep -q 'an empty or bare value is refused' sdk/src/test/java/app/grom/sdk/connect/ServerEndpointTest.kt"
 
+# 107. The relay is the operator's program, not a Grom module (D123). It is a
+#      single-file JDK program in the shape of tools/grom-hub: no Docker, no
+#      PostgreSQL, no systemd unit, no Gradle module. It binds loopback by
+#      default and refuses anything else without an explicit acknowledgement,
+#      because the listener is plain HTTP and TLS belongs in front of it (D47).
+#      Both the laptop gate and CI run it.
+check "the relay is a separate JDK program that binds loopback by default" \
+  bash -c "test -f tools/relay/GromRelay.java && grep -q -- '--source 17' tools/grom-relay && grep -q 'grom-relay: a JDK 17 is required' tools/grom-relay && grep -q 'String host = \"127.0.0.1\"' tools/relay/GromRelay.java && grep -q 'acknowledge-public' tools/relay/GromRelay.java && grep -q 'refusing to bind' tools/relay/GromRelay.java && ! grep -rq 'GromRelay' settings.gradle.kts && ! grep -qiE 'jdbc:|dockerfile|systemctl|org\.postgresql' tools/relay/GromRelay.java && grep -q './tools/test-relay' tools/run-gates && grep -q './tools/test-relay' .github/workflows/ci.yml && test -x tools/test-relay"
+
+# 108. The relay stores ciphertext and deletes on delivery (D124). A plaintext
+#      field is refused by shape, every write is temp-then-rename and mode 0600,
+#      an acknowledgement deletes the file, and a damaged rendezvous store
+#      refuses to start rather than serving an empty directory (D121).
+check "the relay is ciphertext-only, atomic, deleting and never silently empty" \
+  bash -c "grep -q 'PLAINTEXT_KEYS' tools/relay/GromRelay.java && grep -q 'PLAINTEXT_KEYS.contains(text.toLowerCase(Locale.ROOT))' tools/relay/GromRelay.java && grep -q 'Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING' tools/relay/GromRelay.java && grep -q 'PosixFilePermission.OWNER_READ' tools/relay/GromRelay.java && grep -q 'boolean deleteEnvelope' tools/relay/GromRelay.java && grep -q 'throw new RefuseStart' tools/relay/GromRelay.java && grep -q 'a corrupt store refuses to start' tools/relay/GromRelay.java && ! grep -nE 'System\.out\.println\(.*body' tools/relay/GromRelay.java && grep -q 'MAX_CIPHERTEXT_BYTES' tools/relay/GromRelay.java && grep -q 'MAX_MESSAGES_PER_RECIPIENT' tools/relay/GromRelay.java"
+
+# 109. A mailbox call is self-certifying (D124). The relay carries the public key
+#      in a header, derives the key id from it, and refuses unless the derived id
+#      is the header key *and* the path's (or envelope's) node id. No key table
+#      and no registration step exist; a nonce is remembered only after the
+#      signature verifies.
+check "a mailbox call proves its own identity, and another node's inbox is not expressible" \
+  bash -c "grep -q 'x-grom-public-key' tools/relay/GromRelay.java && grep -q 'if (!publicKeyId(publicKey).equals(keyId))' tools/relay/GromRelay.java && grep -q 'if (!auth.keyId.equals(nodeId))' tools/relay/GromRelay.java && grep -q 'if (!auth.keyId.equals(envelope.senderNodeId))' tools/relay/GromRelay.java && grep -q 'if (!rememberNonce(nonce, nowMs))' tools/relay/GromRelay.java && ! grep -qE 'keyDirectory|knownKeys|registeredKeys' tools/relay/GromRelay.java && grep -q 'another node cannot read that inbox' tools/relay/GromRelay.java"
+
+# 110. The phone side is the SDK, and the engine still opens no socket (D125).
+#      `WanRelayClient` uses the existing transport, signer and canonical string;
+#      its constructor refuses a signer that does not own the public key; its
+#      inbox path is derived from that key, so no method takes another node's id.
+#      `ServerRuntime` never constructs it (D16), `wan/` stays pure (see #100),
+#      and the publish counter is a pure rule.
+check "the phone client signs the existing canonical string and cannot address another inbox" \
+  bash -c "grep -q 'class WanRelayClient' sdk/src/main/java/app/grom/sdk/relay/WanRelayClient.kt && grep -q 'GromConnectClient.canonicalString(method, path, body, timestamp, nonce)' sdk/src/main/java/app/grom/sdk/relay/WanRelayClient.kt && grep -q 'require(nodeId == signer.keyId)' sdk/src/main/java/app/grom/sdk/relay/WanRelayClient.kt && grep -q 'x-grom-public-key' sdk/src/main/java/app/grom/sdk/relay/WanRelayClient.kt && grep -q '\"\$MAILBOX_PATH/\$nodeId\"' sdk/src/main/java/app/grom/sdk/relay/WanRelayClient.kt && ! grep -q 'WanRelayClient' $MAIN/ServerRuntime.kt && ! grep -rn '^import android\.' $MAIN/wan --include='*.kt' && grep -q 'object AnnounceSequence' $MAIN/wan/AnnounceSequence.kt && grep -q 'fun next(last: Long, nowMs: Long): Long = maxOf(last + 1, nowMs)' $MAIN/wan/AnnounceSequence.kt && grep -q 'class WanRelayClientTest' sdk/src/test/java/app/grom/sdk/relay/WanRelayClientTest.kt && grep -q 'the client must sign what the relay verifies' sdk/src/test/java/app/grom/sdk/relay/WanRelayClientTest.kt && grep -q 'class AnnounceSequenceTest' engine/src/test/java/app/grom/server/wan/AnnounceSequenceTest.kt"
+
 echo
 TOTAL=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ]; then
