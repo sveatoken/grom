@@ -52,6 +52,10 @@ import app.grom.server.projects.ProjectNamespace
 import app.grom.server.projects.ProjectRegistry
 import app.grom.server.service.GromPrefs
 import app.grom.server.service.NetworkWatcher
+import app.grom.server.telemetry.BindKind
+import app.grom.server.telemetry.ConnectionState
+import app.grom.server.telemetry.SampleKind
+import app.grom.server.telemetry.TelemetryWindow
 import app.grom.server.superserver.plugins.ai.AiConfigEditor
 import app.grom.server.superserver.plugins.ai.AiDocuments
 import app.grom.server.superserver.plugins.ai.AiEdit
@@ -216,6 +220,16 @@ class ServerRuntime(
     private val agentClient = AgentClient()
 
     /**
+     * A bounded, in-memory window of what the device did (D120).
+     *
+     * It records a network change when the callback fires, a restart when the
+     * Doctor marker says the previous process died, and a memory/battery sample
+     * whenever the status is read. It persists nothing: a bug report needs the
+     * last few hours, not a file that grows forever.
+     */
+    private val telemetry = TelemetryWindow()
+
+    /**
      * The network callback that keeps the data plane on a real address (D114).
      *
      * It is a *hint*, not a decision: it calls [refreshDataPlane], which asks
@@ -225,7 +239,12 @@ class ServerRuntime(
      */
     private val networkWatcher = NetworkWatcher(
         context = context,
-        onNetworksChanged = { refreshDataPlane() },
+        onNetworksChanged = {
+            // D120: the callback is the only place a network change is observed,
+            // so it is also the only place it is recorded.
+            telemetry.record(SampleKind.NETWORK_CHANGE)
+            refreshDataPlane()
+        },
         logger = { line -> log(line) }
     )
 
@@ -442,6 +461,20 @@ class ServerRuntime(
     override fun status(): Map<String, Any?> {
         synchronized(lock) {
             val missing = runtime().missingFile()
+            val superStatus = superServer.status()
+            // D120: at most one memory/battery sample a minute, so reading the
+            // status is not itself a reason for the window to grow.
+            sampleTelemetry()
+            // D120: a state and a boolean, no address. The inputs are the ones
+            // the status document already publishes, so this adds no new probe.
+            val reachability = ConnectionState.toJson(
+                ConnectionState.decide(
+                    serving = superStatus["running"] as? Boolean,
+                    bind = bindKindOf(superStatus["bind"] as? String),
+                    localNetworkPresent = localNetworkPresent(superStatus),
+                    relayConnected = sshTunnels.statusForServer()["connected"] as? Boolean
+                )
+            )
             return health() + mapOf(
                 "restarts" to policy.restarts,
                 "crashes" to policy.crashCount(),
@@ -457,8 +490,60 @@ class ServerRuntime(
                 // Sanitised: enabled, configured and the measured last delivery
                 // (D67). The chat id and the token stay on the device.
                 "notifications" to notifier.publicStatus(),
-                "super" to superServer.status()
+                "super" to superStatus,
+                // D120: how a peer can reach this server right now, and what the
+                // device did lately. Neither carries an address or a secret.
+                "reachability" to reachability,
+                "telemetry" to telemetry.snapshot()
             )
+        }
+    }
+
+    /** Maps the status document's `super.bind` string to the telemetry enum. */
+    private fun bindKindOf(raw: String?): BindKind = when (raw?.trim()?.uppercase()) {
+        "LOOPBACK" -> BindKind.LOOPBACK
+        "LAN" -> BindKind.LAN
+        "PUBLIC" -> BindKind.PUBLIC
+        else -> BindKind.NONE
+    }
+
+    /**
+     * Records one memory and battery sample, at most once a minute.
+     *
+     * A status read is not a reason to grow the window, so the throttle lives
+     * here: the window stays a sample of hours, not of how often a screen was
+     * opened. Battery is null when the platform refuses the property, which the
+     * window simply does not record — an unknown battery is not 0%.
+     */
+    @Volatile
+    private var lastTelemetryAtMs: Long = 0L
+
+    private fun sampleTelemetry(nowMs: Long = System.currentTimeMillis()) {
+        if (nowMs - lastTelemetryAtMs < TELEMETRY_INTERVAL_MS) return
+        lastTelemetryAtMs = nowMs
+        val used = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
+        telemetry.record(SampleKind.MEMORY, used, nowMs)
+        val battery = runCatching {
+            context.getSystemService(android.os.BatteryManager::class.java)
+                ?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        }.getOrNull()
+        if (battery != null && battery in 0..100) {
+            telemetry.record(SampleKind.BATTERY, battery.toLong(), nowMs)
+        }
+    }
+
+    /**
+     * Whether the address the data plane is bound to still exists (D114/D120).
+     *
+     * `null` means "the platform did not tell us", which the reachability
+     * decision reports as `UNKNOWN` rather than guessing `LAN`.
+     */
+    private fun localNetworkPresent(superStatus: Map<String, Any?>): Boolean? {
+        if (bindKindOf(superStatus["bind"] as? String) == BindKind.LOOPBACK) return true
+        return when (superStatus["stale"] as? Boolean) {
+            true -> false
+            false -> true
+            else -> null
         }
     }
 
@@ -1247,7 +1332,13 @@ class ServerRuntime(
      * cleanly, and neither is a timer (D80, D83).
      */
     fun beginRunSession(nowMs: Long = System.currentTimeMillis()): Unit {
-        runMarker.beginSession(nowMs)
+        // `beginSession` returns the marker *as observed before this session*
+        // (D83), so this is the one place that knows the previous process died
+        // without a clean stop. D120 records it; nothing else is inferred.
+        val previous = runMarker.beginSession(nowMs)
+        if (previous.diedUncleanly()) {
+            telemetry.record(SampleKind.PROCESS_RESTART, atMs = nowMs)
+        }
     }
 
     fun endRunSession(nowMs: Long = System.currentTimeMillis()) {
@@ -1553,6 +1644,9 @@ class ServerRuntime(
 
     companion object {
         private const val TICK_MS = 1_000L
+
+        /** One sample a minute is enough to see a drain over hours (D120). */
+        private const val TELEMETRY_INTERVAL_MS: Long = 60_000L
 
         /** A readable default label for this device's identity (D70). */
         private fun deviceLabel(): String =
