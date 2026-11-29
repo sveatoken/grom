@@ -192,8 +192,9 @@ class GromClient(
          * for an embedding host to configure the data plane (D86); API 10 adds
          * the AI gateway (D94-D96); API 11 adds the server network (D99-D101);
          * API 12 adds the SSH credential check and the operator's current
-         * server (D105-D107).
+         * server (D105-D107); API 13 adds hosted programs, their logs, and their
+         * backup/restore (D126-D129).
          */
-        const val API_VERSION: Int = 12
+        const val API_VERSION: Int = 13
     }
 }

@@ -291,6 +291,58 @@ class GromService : Service() {
             return runtime.meshCallJson(json.orEmpty())
         }
 
+        override fun appsStatusJson(): String {
+            requireSameSigner()
+            return Json.encode(runtime.appsStatus())
+        }
+
+        override fun appsActionJson(json: String?): String {
+            requireSameSigner()
+            val parsed = JsonParser.parseObjectOrNull(json.orEmpty())
+            val id = parsed?.get("id") as? String
+            val action = parsed?.get("action") as? String
+            if (id == null || action == null) {
+                throw IllegalStateException("GROM_E_BAD_REQUEST: id and action are required")
+            }
+            return try {
+                Json.encode(runtime.appAction(id, action))
+            } catch (failure: ApiException) {
+                throw IllegalStateException("GROM_E_${failure.code}: ${failure.message}")
+            }
+        }
+
+        override fun appsInstallJson(json: String?): String {
+            requireSameSigner()
+            return Json.encode(runtime.appInstall(json.orEmpty()))
+        }
+
+        override fun appsLogsJson(json: String?): String {
+            requireSameSigner()
+            val parsed = JsonParser.parseObjectOrNull(json.orEmpty())
+            val id = parsed?.get("id") as? String
+                ?: throw IllegalStateException("GROM_E_BAD_REQUEST: id is required")
+            val limit = (parsed["limit"] as? Number)?.toInt() ?: 200
+            return Json.encode(runtime.appLogs(id, limit))
+        }
+
+        override fun appsBackupJson(json: String?): String {
+            requireSameSigner()
+            return Json.encode(runtime.appBackup(json.orEmpty()))
+        }
+
+        override fun appsBackupsJson(json: String?): String {
+            requireSameSigner()
+            val parsed = JsonParser.parseObjectOrNull(json.orEmpty())
+            val id = parsed?.get("id") as? String
+                ?: throw IllegalStateException("GROM_E_BAD_REQUEST: id is required")
+            return Json.encode(runtime.appBackups(id))
+        }
+
+        override fun appsRestoreJson(json: String?): String {
+            requireSameSigner()
+            return Json.encode(runtime.appRestore(json.orEmpty()))
+        }
+
         /**
          * The gateway's own codes cross the Binder, so the screen can say
          * "the API key was rejected" instead of "it failed" (S4-R016).

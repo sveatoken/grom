@@ -232,3 +232,139 @@ class RouterTest {
         assertFalse(response.body.contains("Exception"))
     }
 }
+
+/**
+ * The hosted-program routes (D126, D129).
+ *
+ * They are ordinary authenticated routes: they need the same bearer token as
+ * every other control-plane path, a missing field is a `400` with a code rather
+ * than a guessed default, and an unknown action never becomes one.
+ */
+class AppsRoutesTest {
+
+    private class Api : GromApi {
+        var lastAction: Pair<String, String>? = null
+        var lastLogLimit: Int = -1
+        var lastBackupId: String? = null
+        var lastRestore: String? = null
+
+        override fun apiVersion(): Int = 13
+        override fun authorize(candidate: String?): Boolean = candidate == "good"
+        override fun health(): Map<String, Any?> = mapOf("api" to 13)
+        override fun status(): Map<String, Any?> = mapOf("state" to "READY")
+        override fun auditTail(limit: Int): Map<String, Any?> = mapOf("entries" to emptyList<Any?>())
+        override fun auditVerify(): Map<String, Any?> = mapOf("ok" to true)
+        override fun rotateToken(): String = "t"
+        override fun startAgent(): Map<String, Any?> = mapOf("state" to "STARTING")
+        override fun stopAgent(): Map<String, Any?> = mapOf("state" to "STOPPED")
+        override fun restartAgent(): Map<String, Any?> = mapOf("state" to "STARTING")
+        override fun resetAgent(): Map<String, Any?> = mapOf("state" to "STOPPED")
+        override fun exec(op: String, argsJson: String?): HttpResponse = HttpResponse(200, "{}")
+
+        override fun appsStatus(): Map<String, Any?> = mapOf("count" to 1, "apps" to emptyList<Any?>())
+        override fun appAction(id: String, action: String): Map<String, Any?> {
+            lastAction = id to action
+            return mapOf("ok" to true, "id" to id, "state" to action)
+        }
+        override fun appLogs(id: String, limit: Int): Map<String, Any?> {
+            lastLogLimit = limit
+            return mapOf("id" to id, "lines" to emptyList<Any?>())
+        }
+        override fun appInstall(body: String): Map<String, Any?> = mapOf("ok" to true, "id" to "x")
+        override fun appBackup(body: String): Map<String, Any?> = mapOf("ok" to true, "name" to "1")
+        override fun appBackups(id: String): Map<String, Any?> {
+            lastBackupId = id
+            return mapOf("ok" to true, "archives" to emptyList<Any?>())
+        }
+        override fun appRestore(body: String): Map<String, Any?> {
+            lastRestore = body
+            return mapOf("ok" to true)
+        }
+    }
+
+    private fun request(
+        method: String,
+        path: String,
+        token: String? = "good",
+        body: String = "",
+        query: Map<String, String> = emptyMap()
+    ): HttpRequest {
+        val headers = LinkedHashMap<String, String>()
+        if (token != null) headers["authorization"] = "Bearer $token"
+        headers["content-type"] = "application/json"
+        return HttpRequest(method, path, query, headers, "HTTP/1.1", body)
+    }
+
+    @Test
+    fun `the program list needs the same token as every other route`() {
+        val router = Router(Api())
+        assertEquals(401, router.handle(request("GET", "/grom/v1/apps", token = null)).status)
+        val ok = router.handle(request("GET", "/grom/v1/apps"))
+        assertEquals(200, ok.status)
+        assertTrue(ok.body.contains("\"count\":1"))
+    }
+
+    @Test
+    fun `an action carries the exact word that was sent`() {
+        val api = Api()
+        val response = Router(api).handle(
+            request("POST", "/grom/v1/apps/action", body = "{\"id\":\"wallet-api\",\"action\":\"restart\"}")
+        )
+        assertEquals(200, response.status)
+        assertEquals("wallet-api" to "restart", api.lastAction)
+    }
+
+    @Test
+    fun `an action without a field is a code, not a default`() {
+        val router = Router(Api())
+        val noAction = router.handle(
+            request("POST", "/grom/v1/apps/action", body = "{\"id\":\"wallet-api\"}")
+        )
+        assertEquals(400, noAction.status)
+        assertTrue(noAction.body.contains("BAD_REQUEST"))
+        val noId = router.handle(
+            request("POST", "/grom/v1/apps/action", body = "{\"action\":\"stop\"}")
+        )
+        assertEquals(400, noId.status)
+    }
+
+    @Test
+    fun `logs require an id and clamp the limit`() {
+        val api = Api()
+        val router = Router(api)
+        assertEquals(400, router.handle(request("GET", "/grom/v1/apps/logs")).status)
+        router.handle(
+            request(
+                "GET",
+                "/grom/v1/apps/logs",
+                query = mapOf("id" to "wallet-api", "limit" to "9999")
+            )
+        )
+        assertEquals(200, api.lastLogLimit)
+    }
+
+    @Test
+    fun `backups and restore reach the api`() {
+        val api = Api()
+        val router = Router(api)
+        router.handle(
+            request("GET", "/grom/v1/apps/backups", query = mapOf("id" to "wallet-api"))
+        )
+        assertEquals("wallet-api", api.lastBackupId)
+
+        router.handle(
+            request(
+                "POST",
+                "/grom/v1/apps/restore",
+                body = "{\"id\":\"wallet-api\",\"name\":\"1700000000000\",\"replace\":true}"
+            )
+        )
+        assertTrue(api.lastRestore!!.contains("replace"))
+    }
+
+    @Test
+    fun `a read-only route rejects the wrong method`() {
+        val response = Router(Api()).handle(request("POST", "/grom/v1/apps"))
+        assertEquals(405, response.status)
+    }
+}

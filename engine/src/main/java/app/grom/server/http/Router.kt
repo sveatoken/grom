@@ -40,6 +40,43 @@ interface GromApi {
      * the agent did not produce (S2-R025).
      */
     fun exec(op: String, argsJson: String?): HttpResponse
+
+    /**
+     * Hosted programs (D126): what is installed and what it is doing.
+     *
+     * Defaulted so a control plane without a manager answers "none" instead of
+     * failing: an older server and a server with no programs must look the same
+     * to a client.
+     */
+    fun appsStatus(): Map<String, Any?> = mapOf(
+        "count" to 0,
+        "apps" to emptyList<Map<String, Any?>>(),
+        "available" to false
+    )
+
+    /** One exact control action on one hosted program. */
+    fun appAction(id: String, action: String): Map<String, Any?> =
+        mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_AVAILABLE")
+
+    /** The tail of one program's own log. */
+    fun appLogs(id: String, limit: Int): Map<String, Any?> =
+        mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_AVAILABLE")
+
+    /** Installs or replaces a program definition. */
+    fun appInstall(body: String): Map<String, Any?> =
+        mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
+
+    /** Copies one program's data into a new archive (D129). */
+    fun appBackup(body: String): Map<String, Any?> =
+        mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
+
+    /** The archives that exist for one program. */
+    fun appBackups(id: String): Map<String, Any?> =
+        mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_AVAILABLE")
+
+    /** Restores one archive over a program's state. */
+    fun appRestore(body: String): Map<String, Any?> =
+        mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
 }
 
 /**
@@ -107,6 +144,18 @@ class Router(
         Action.AGENT_STOP -> ok(api.stopAgent())
         Action.AGENT_RESTART -> ok(api.restartAgent())
         Action.AGENT_RESET -> ok(api.resetAgent())
+        Action.APPS_STATUS -> ok(api.appsStatus())
+        Action.APP_ACTION -> ok(
+            api.appAction(
+                requireField(request.body, "id"),
+                requireField(request.body, "action")
+            )
+        )
+        Action.APP_LOGS -> ok(api.appLogs(requireQuery(request, "id"), limitOf(request)))
+        Action.APP_INSTALL -> ok(api.appInstall(request.body))
+        Action.APP_BACKUP -> ok(api.appBackup(request.body))
+        Action.APP_BACKUPS -> ok(api.appBackups(requireQuery(request, "id")))
+        Action.APP_RESTORE -> ok(api.appRestore(request.body))
         Action.AGENT_EXEC -> {
             val response = api.exec(requireOp(request.body), request.body)
             response.copy(
@@ -123,6 +172,15 @@ class Router(
             ?: throw ApiException(400, "BAD_REQUEST", "limit must be an integer")
         return value.coerceIn(1, 200)
     }
+
+    private fun requireField(body: String, name: String): String {
+        if (body.isBlank()) throw ApiException(400, "BAD_REQUEST", "body is required")
+        return JsonField.string(body, name)
+            ?: throw ApiException(400, "BAD_REQUEST", "missing field: $name")
+    }
+
+    private fun requireQuery(request: HttpRequest, name: String): String =
+        request.query[name] ?: throw ApiException(400, "BAD_REQUEST", "missing query: $name")
 
     private fun requireOp(body: String): String {
         if (body.isBlank()) throw ApiException(400, "BAD_REQUEST", "body is required")
@@ -164,7 +222,14 @@ class Router(
         AGENT_STOP,
         AGENT_RESTART,
         AGENT_RESET,
-        AGENT_EXEC
+        AGENT_EXEC,
+        APPS_STATUS,
+        APP_ACTION,
+        APP_LOGS,
+        APP_INSTALL,
+        APP_BACKUP,
+        APP_BACKUPS,
+        APP_RESTORE
     }
 
     private class Route(val action: Action, val methods: Set<String>)
@@ -183,7 +248,14 @@ class Router(
             "/grom/v1/agent/stop" to Route(Action.AGENT_STOP, setOf("POST")),
             "/grom/v1/agent/restart" to Route(Action.AGENT_RESTART, setOf("POST")),
             "/grom/v1/agent/reset" to Route(Action.AGENT_RESET, setOf("POST")),
-            "/grom/v1/agent/exec" to Route(Action.AGENT_EXEC, setOf("POST"))
+            "/grom/v1/agent/exec" to Route(Action.AGENT_EXEC, setOf("POST")),
+            "/grom/v1/apps" to Route(Action.APPS_STATUS, setOf("GET")),
+            "/grom/v1/apps/action" to Route(Action.APP_ACTION, setOf("POST")),
+            "/grom/v1/apps/logs" to Route(Action.APP_LOGS, setOf("GET")),
+            "/grom/v1/apps/install" to Route(Action.APP_INSTALL, setOf("POST")),
+            "/grom/v1/apps/backup" to Route(Action.APP_BACKUP, setOf("POST")),
+            "/grom/v1/apps/backups" to Route(Action.APP_BACKUPS, setOf("GET")),
+            "/grom/v1/apps/restore" to Route(Action.APP_RESTORE, setOf("POST"))
         )
     }
 }

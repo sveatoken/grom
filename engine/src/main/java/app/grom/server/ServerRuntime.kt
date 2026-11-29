@@ -7,6 +7,12 @@ import app.grom.server.agent.AgentClient
 import app.grom.server.agent.AgentLauncher
 import app.grom.server.agent.AssetRuntime
 import app.grom.server.agent.NodeAgentProcess
+import app.grom.server.apps.AndroidAppManager
+import app.grom.server.apps.AppLauncher
+import app.grom.server.apps.AppRegistry
+import app.grom.server.apps.AppSpec
+import app.grom.server.apps.AppSpecValidator
+import app.grom.server.apps.SpecResult
 import app.grom.server.audit.AuditStore
 import app.grom.server.cluster.FleetService
 import app.grom.server.cluster.FleetStatus
@@ -217,6 +223,14 @@ class ServerRuntime(
         AndroidDoctorProbe(context, logSink = logSink)
     }
     private val policy = SupervisorPolicy()
+    // D126: the operator's own Node programs. The registry is loaded only when
+    // the server starts, so a corrupt file never blocks the control plane.
+    private val appRegistry =
+        AppRegistry(File(rootDir, AppRegistry.FILE_NAME), secretBox)
+    private var appManager: AndroidAppManager? = null
+    // D130: held only while a hosted program runs, and bounded by its own
+    // timeout, so it can never keep the phone awake for a server with no apps.
+    private val appWakeLock = app.grom.server.service.AppWakeLock(context)
     private val agentClient = AgentClient()
 
     /**
@@ -387,6 +401,10 @@ class ServerRuntime(
             // it never runs while the server is stopped.
             runCatching { mesh.start() }
                 .onFailure { log("mesh start failed: ${it.javaClass.simpleName}") }
+            // D126: hosted programs start after the server they belong to, and
+            // a failing program never takes the server down with it.
+            runCatching { startAppsLocked() }
+                .onFailure { log("apps start failed: ${it.javaClass.simpleName}") }
 
             // D116: `stop()` shuts this executor down so nothing outlives the
             // service, and a notification `Restart` starts the runtime again in
@@ -408,6 +426,9 @@ class ServerRuntime(
             safeAudit("server.stop", "")
             running = false
             networkWatcher.stop()
+            runCatching { appManager?.shutdown() }
+            runCatching { appWakeLock.release() }
+            appManager = null
             runCatching { mesh.stop() }
             superServer.stop()
             fleet.onDataPlaneStopped()
@@ -494,7 +515,14 @@ class ServerRuntime(
                 // D120: how a peer can reach this server right now, and what the
                 // device did lately. Neither carries an address or a secret.
                 "reachability" to reachability,
-                "telemetry" to telemetry.snapshot()
+                "telemetry" to telemetry.snapshot(),
+                // D126: the operator's hosted programs. States, ports and
+                // counts only; no environment value is ever published.
+                "apps" to (
+                    appManager?.status()
+                        ?.let { document -> document + mapOf("wakeLock" to appWakeLock.isHeld()) }
+                        ?: emptyAppsStatus()
+                    )
             )
         }
     }
@@ -1452,6 +1480,10 @@ class ServerRuntime(
                     startAgentLocked()
                 }
             }
+            // D126: hosted programs have their own supervisors; one broken
+            // program must not quarantine its neighbours.
+            runCatching { appManager?.tick() }
+            runCatching { appWakeLock.sync(appManager?.activeCount() ?: 0) }
         } catch (unexpected: Throwable) {
             lastError = unexpected.message
             log("supervisor tick failed: ${unexpected.javaClass.simpleName}")
@@ -1564,6 +1596,150 @@ class ServerRuntime(
      * [runtimeDir]; a binary shipped under `assets/` (legacy operator path, see
      * [AssetRuntime]) is used only when jniLibs supplied none.
      */
+    // ------------------------------------------------------------------- apps
+
+    /**
+     * Starts the hosted-program manager together with the server (D126).
+     *
+     * The runtime is the same binary the agent uses, resolved the same way: the
+     * APK native library directory when it holds one, otherwise the installed
+     * copy, so a build without a bundled runtime reports the fact instead of
+     * pretending the programs run.
+     */
+    private fun startAppsLocked() {
+        if (appManager != null) return
+        appRegistry.load()
+        appRegistry.loadError?.let { log("apps registry: $it") }
+        val manager = AndroidAppManager(
+            rootDir = File(rootDir, "apps"),
+            registry = appRegistry,
+            backupRoot = File(rootDir, "app-backups"),
+            runtime = appRuntime(),
+            logSink = { line -> log(line) }
+        )
+        appManager = manager
+        manager.startEnabled()
+        runCatching { appWakeLock.sync(manager.activeCount()) }
+    }
+
+    private fun appRuntime(): AppLauncher.Runtime {
+        val nativeDir = context.applicationInfo.nativeLibraryDir?.let { File(it) }
+        val nativeBinary = nativeDir?.let { File(it, AgentLauncher.BINARY_NAME) }
+        return if (nativeDir != null && nativeBinary != null && nativeBinary.isFile) {
+            AppLauncher.Runtime(binary = nativeBinary, libraryDirectory = nativeDir)
+        } else {
+            AppLauncher.Runtime(binary = File(runtimeDir, AgentLauncher.BINARY_NAME))
+        }
+    }
+
+    private fun emptyAppsStatus(): Map<String, Any?> = linkedMapOf(
+        "count" to 0,
+        "runtimePresent" to (appRuntime().missing() == null),
+        "maxApps" to AppRegistry.MAX_APPS,
+        "portRange" to "47200-47299",
+        "loadError" to null,
+        "wakeLock" to appWakeLock.isHeld(),
+        "apps" to emptyList<Map<String, Any?>>()
+    )
+
+    override fun appsStatus(): Map<String, Any?> = synchronized(lock) {
+        appManager?.status() ?: emptyAppsStatus()
+    }
+
+    /**
+     * One control action on one hosted program.
+     *
+     * The action is an exact word; an unknown one is an error, never a default,
+     * because every default here either starts something the operator did not
+     * ask for or stops something they did.
+     */
+    override fun appAction(id: String, action: String): Map<String, Any?> = synchronized(lock) {
+        val manager = appManager ?: return@synchronized mapOf(
+            "ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING"
+        )
+        val result = when (action) {
+            "start" -> manager.start(id)
+            "stop" -> manager.stop(id)
+            "restart" -> manager.restart(id)
+            "reset" -> manager.reset(id)
+            "uninstall" -> if (manager.uninstall(id)) {
+                linkedMapOf("ok" to true, "id" to id, "state" to "uninstalled")
+            } else {
+                mapOf("ok" to false, "id" to id, "code" to "UNKNOWN_APP")
+            }
+            else -> throw ApiException(400, "UNKNOWN_APP_ACTION", "no such action")
+        }
+        if (result["ok"] == true) {
+            safeAudit("apps.$action", id)
+        }
+        return@synchronized result
+    }
+
+    override fun appLogs(id: String, limit: Int): Map<String, Any?> = synchronized(lock) {
+        appManager?.logs(id, limit) ?: mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+    }
+
+    /**
+     * Installs a definition. The body is the same document the registry stores,
+     * so an operator can move a program between phones without a new format.
+     */
+    override fun appInstall(body: String): Map<String, Any?> = synchronized(lock) {
+        val manager = appManager ?: return@synchronized mapOf("ok" to false, "code" to "APPS_NOT_RUNNING")
+        val parsed = app.grom.server.http.JsonParser.parseObjectOrNull(body)
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val spec = AppRegistry.decode(parsed)
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        when (val result = manager.install(spec)) {
+            is SpecResult.Ok -> {
+                safeAudit("apps.install", result.spec.id)
+                linkOf(result.spec.id)
+            }
+            is SpecResult.Invalid -> mapOf(
+                "ok" to false,
+                "code" to result.code,
+                "field" to result.field
+            )
+        }
+    }
+
+    /** D129: copies one program's state into a new archive. */
+    override fun appBackup(body: String): Map<String, Any?> = synchronized(lock) {
+        val manager = appManager ?: return@synchronized mapOf("ok" to false, "code" to "APPS_NOT_RUNNING")
+        val parsed = app.grom.server.http.JsonParser.parseObjectOrNull(body)
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val id = parsed["id"] as? String
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val includeCode = parsed["includeCode"] == true
+        val result = manager.backup(id, includeCode)
+        if (result["ok"] == true) safeAudit("apps.backup", id)
+        result
+    }
+
+    override fun appBackups(id: String): Map<String, Any?> = synchronized(lock) {
+        val manager = appManager ?: return@synchronized mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+        linkedMapOf("ok" to true, "id" to id, "archives" to manager.backups(id))
+    }
+
+    /** D129: restores one archive; `replace` must be true to overwrite state. */
+    override fun appRestore(body: String): Map<String, Any?> = synchronized(lock) {
+        val manager = appManager ?: return@synchronized mapOf("ok" to false, "code" to "APPS_NOT_RUNNING")
+        val parsed = app.grom.server.http.JsonParser.parseObjectOrNull(body)
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val id = parsed["id"] as? String
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val name = parsed["name"] as? String
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val result = manager.restore(id, name, parsed["replace"] == true)
+        if (result["ok"] == true) safeAudit("apps.restore", id)
+        result
+    }
+
+    private fun linkOf(id: String): Map<String, Any?> = linkedMapOf(
+        "ok" to true,
+        "id" to id,
+        "state" to "installed"
+    )
+
     private fun runtime(): AgentLauncher.RuntimeFiles {
         val nativeDir = context.applicationInfo.nativeLibraryDir?.let { File(it) }
         val nativeBinary = nativeDir?.let { File(it, AgentLauncher.BINARY_NAME) }

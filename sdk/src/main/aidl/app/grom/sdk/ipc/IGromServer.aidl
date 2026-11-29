@@ -22,7 +22,7 @@ package app.grom.sdk.ipc;
  */
 interface IGromServer {
 
-    /** API version; this revision implements API 11 (the server network). */
+    /** API version; this revision implements API 13 (hosted programs). */
     int apiVersion();
 
     /** Same JSON document as GET /grom/v1/health. */
@@ -290,4 +290,29 @@ interface IGromServer {
      * server through this device's own identity, signed and scoped (D100).
      */
     String meshCallJson(String json);
+
+    /**
+     * The hosted Node programs (D126): count, runtime presence, port range, the
+     * wake-lock state and one entry per program with its state, port, pid,
+     * restarts, health and unreadable secrets. No environment value crosses.
+     */
+    String appsStatusJson();
+
+    /** `{id, action}` where the action is exactly start|stop|restart|reset|uninstall. */
+    String appsActionJson(String json);
+
+    /** A definition in the registry's own document shape (D126, D128). */
+    String appsInstallJson(String json);
+
+    /** `{id, limit?}`: the tail of the program's own log, already redacted. */
+    String appsLogsJson(String json);
+
+    /** `{id, includeCode?}`: copies the program's state into a new archive (D129). */
+    String appsBackupJson(String json);
+
+    /** `{id}`: the archives that exist for one program (D129). */
+    String appsBackupsJson(String json);
+
+    /** `{id, name, replace?}`: restores one archive over the program's state (D129). */
+    String appsRestoreJson(String json);
 }
