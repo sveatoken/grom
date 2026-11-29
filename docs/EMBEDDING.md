@@ -350,6 +350,41 @@ written; the returned status carries `passwordSet` and key ids only.
 Every method runs the same per-transaction signature check as API 1 and 2. A
 foreign certificate still never reaches the server state.
 
+### The foreground notification speaks for your app (D116)
+
+`GromEmbed.Options` carries the wording of the foreground notification, so a host
+does not ship a server that announces itself as *Grom* inside somebody else's
+application:
+
+```kotlin
+GromEmbed.Options(
+    …,
+    notificationChannel  = "My Wallet server",       // channel name
+    notificationTitle    = "My Wallet is serving",   // locked-screen line
+    notificationText     = "Keeps your vault reachable",
+    notificationControls = true                      // Stop / Restart
+)
+```
+
+* `null` keeps the stored value or the engine default; a **blank** string resets
+  that field to the default.
+* The engine trims, collapses whitespace, strips control characters and caps each
+  field (40/64/120 characters), so a long translation degrades instead of
+  breaking the layout.
+* Only your strings and the engine's constants are drawn: no token, port, path or
+  error can appear in a notification. Do not put a credential in the text either
+  — it is stored in the host's preferences, which is a non-secret store.
+* `notificationControls` is off by default. `Stop` stops the service (state on
+  disk is kept); `Restart` rebuilds the runtime in place — it cannot stop and
+  restart the service, because Android 12+ refuses a foreground-service start
+  from the background. Both are explicit broadcasts to a receiver that `:engine`
+  declares `exported="false"`, and the `PendingIntent` is `FLAG_IMMUTABLE`.
+* `GromEmbed.notification(context)` returns the resolved wording, so a settings
+  screen can show exactly what the notification will say.
+
+The wording is persisted, because a sticky restart arrives with no intent and
+must keep it. `docs/TWO-IN-ONE.md` §3.4.2 has the full contract.
+
 ### Notifications are operator-level, not a host feature
 
 API 5 exists so the **operator** can receive state changes on their own phone.

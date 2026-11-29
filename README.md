@@ -63,7 +63,7 @@ second process (D58).
 | Devices on a device | **open** — pairing has never been exercised between two physical phones |
 | Doctor (why Android stops the server) | **delivered in code** — measured checks, honest `unknown`, run marker, API 8, three booleans in `/v1/status` (D80–D84) |
 | Doctor on a device | **open** — no physical phone has been measured |
-| "2 in 1" (host app ships Grom) | **delivered in code** — host-chosen or automatic ports on **both** planes, versioned consent, host-readable health, host-configured data plane (API 9), a measured 5.58 MB host APK without the runtime, the host-side boot recipe, and a `core`/`mesh` permission profile so a host asks only for what it uses; guide in `docs/TWO-IN-ONE.md` (D85–D90, D112–D115) |
+| "2 in 1" (host app ships Grom) | **delivered in code** — host-chosen or automatic ports on **both** planes, versioned consent, host-readable health, host-configured data plane (API 9), a measured 5.58 MB host APK without the runtime, the host-side boot recipe, a `core`/`mesh` permission profile so a host asks only for what it uses, and a host-owned foreground notification with Stop/Restart; guide in `docs/TWO-IN-ONE.md` (D85–D90, D112–D116) |
 | Client connect (S6) | **delivered in code** — `GET /grom/v1/connect`, `services.read`/`services.call` with per-op allow-lists, a dependency-free Kotlin client and a compiled example (D91–D93) |
 | AI gateway | **delivered in code** — one local AI API over your own keys: OpenAI/Anthropic/Gemini protocols, seven vendor presets plus any custom endpoint, a sealed-key store, a model catalogue, OpenAI- and Anthropic-compatible routes with streaming, `ai.read`/`ai.chat` scopes, API 10; guide in `docs/AI.md`, contract in `docs/specs/S7-ai-gateway.md` (D94–D97) |
 | AI gateway against a live provider | **open** — every shape is proven against a real loopback provider and fakes; a live vendor call needs the operator's own key (`GROM_AI_LIVE_*`) |
@@ -354,8 +354,21 @@ IPC permission — and starts it with one call after the operator consents:
 
 ```kotlin
 GromEmbed.recordConsent(context)
-GromEmbed.start(context, GromEmbed.Options("my-wallet", "My Wallet", "1.2.0"))
+GromEmbed.start(context, GromEmbed.Options(
+    projectId = "my-wallet",
+    projectTitle = "My Wallet",
+    noticeVersion = "1",
+    controlPort = GromEmbed.AUTO_PORT,             // both planes, if a Grom may sit beside you
+    dataPlanePort = GromEmbed.DATA_PLANE_AUTO_PORT,
+    notificationTitle = "My Wallet is serving",    // the notification speaks as your app (D116)
+    notificationControls = true                     // Stop / Restart
+))
 ```
+
+The host also picks a permission profile in its own `build.gradle.kts`
+(`missingDimensionStrategy("profile", "core")` — or `mesh`), so an app that only
+needs a small server does not ask for Bluetooth, Wi-Fi Direct or legacy location
+(D115).
 
 The project then appears in **Local projects** with a lamp driven by its real
 heartbeat (30 s, three misses to go stale). Local data goes through the typed

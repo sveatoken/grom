@@ -2340,3 +2340,103 @@ adapters are thin and not JVM-tested — what is tested is the decision they fee
 and the manifests they are merged from. A host that removes permissions by hand
 instead of choosing the profile is not covered by the gate; it is covered by
 `partial` at runtime, which names the radios that are gone.
+
+## D116 — the foreground notification belongs to the host
+
+The foreground service notification is the only part of an embedded server an
+operator sees every day, and in v0.24.0 it said **"Grom is running"** on a channel
+called *Grom server*, inside every host application. It was the last surface that
+still spoke as Grom in somebody else's product, and it carried no way out: the
+only way to stop a server a host had started was to find that host's own screen.
+D115's note listed "a host-controlled notification" as a separate decision. This
+is that decision.
+
+**1. Four host fields, and `null` means "keep".** `GromEmbed.Options` gained
+`notificationChannel`, `notificationTitle`, `notificationText` and
+`notificationControls`. They follow the convention the port options already use:
+`null` keeps what was stored (or the engine default), a value replaces it for this
+and later starts, and a blank string resets the field to the default. A host that
+passes nothing keeps exactly the notification it had, so this is additive for
+every existing embedder and for the standalone app, which never touches
+`GromEmbed` at all.
+
+**2. The decision is pure Kotlin, and the text is cleaned before it is drawn.**
+`EmbedNotification` (no `android.*`) resolves the host's request against the
+engine's defaults and cleans every field: control characters — including a pasted
+newline and the Unicode line separators Android breaks on — collapse to a space,
+runs of whitespace collapse, the string is trimmed, and each field is capped
+(channel 40, title 64, text 120 characters) without splitting a surrogate pair.
+A long translated string therefore degrades in the layout instead of burying the
+title. An empty result becomes the default, never an empty title.
+
+**3. The notification can never become a leak.** It draws the host's strings and
+the engine's own constants and nothing else. No token, port, path, bind address or
+error message is interpolated, and there is deliberately no API that would let a
+host inject runtime state: the notification is not a status surface, and the
+Doctor and `statusJson` already exist for that. The wording is stored **only**
+because a sticky restart arrives with no intent; the four keys live in `GromPrefs`
+— the non-secret store, next to `start_on_boot` and the port — and the token
+stays in `SecureStore`. The contract on the host is written down: no credential in
+the notification text.
+
+**4. `Stop` and `Restart` are same-package broadcasts, and the receiver is not
+exported.** Both buttons are `PendingIntent.getBroadcast` with `FLAG_IMMUTABLE`
+and an explicit component pointing at `GromNotificationActions`, which `:engine`
+declares `exported="false"` with no intent filter. There is no permission and no
+uid check because there is nothing to check: no other package can deliver to the
+component, and a holder of the notification cannot rewrite the action.
+`NotificationAction.decide` compares the action **exactly** — no prefix, no
+fallback branch — so an unknown string is ignored and never becomes `Stop`, which
+is the destructive one.
+
+**5. `Restart` rebuilds the runtime in place, and that is not a shortcut.** The
+obvious implementation — stop the service, start it again — cannot work: on
+Android 12+ a foreground-service start from the background is refused, so a
+restart from a notification would leave the operator with a stopped server and no
+way to bring it back. The service therefore rebuilds `ServerRuntime` on its own
+thread (`stop()` + `start()`, keeping the service, the foreground state and the
+notification) and re-posts the notification when the attempt settles. If the
+runtime did not come back, the content line is replaced by one engine sentence —
+*Restart failed — open the app for details* — because leaving the host's "is
+serving" line above a server that is not running is the same class of lie the
+Doctor rules exist to prevent. It carries no exception text: the app screen has
+that.
+
+That rebuild exposed a latent defect: `ServerRuntime.stop()` shuts its supervisor
+executor down — a deliberate "nothing outlives the service" — and the executor was
+a `val`, so a second `start()` on the same instance scheduled onto a terminated
+pool and threw `RejectedExecutionException`, *after* the control and data planes
+were bound. No existing path stopped and started one runtime, so nothing had ever
+reached it; the first `Restart` tap would have failed every time. The executor is
+now re-created when it is found shut down, and policy #99 holds both halves.
+
+**6. The wording is refreshed, not frozen.** The extras on the start intent are
+authoritative for that start; the stored copy is the durable one. A start
+delivered to an already-running service (what `startForegroundService` does) is
+persisted *and* re-posted, so a host that changes its wording sees it without a
+restart. Neither half is redundant: without the intent the change would only
+appear after the process died, and without the store a sticky restart would fall
+back to "Grom is running".
+
+*Deliberately not done:* a notification per project (one server, one
+notification); a host-supplied `PendingIntent` (a host that could aim it anywhere
+could aim it at its own exported component, which is a different trust question
+and not needed to stop a server); a custom small icon (the host's icon would have
+to be a resource id in the library's namespace, and `setSmallIcon` falls back
+badly when it is wrong); and a notification "state" line with ports or addresses —
+that is `statusJson`'s job, and D59 keeps addresses out of surfaces that are read
+at a glance.
+
+*Enforced by:* `EmbedNotificationTest` (defaults, reset semantics, control
+characters, caps, surrogate pairs, idempotence, field layering),
+`NotificationActionTest` (the decide matrix and every lookalike string),
+`EmbedExampleTest` (the host's own copy is used, and it is short), `tools/check-embed`
+(merges a host that sets the wording and asserts the receiver arrives
+`exported="false"` with no intent filter, and that the host did not declare it),
+`tools/test-policy` #96–#99, `docs/TWO-IN-ONE.md` §3.4.2, `docs/EMBEDDING.md`.
+
+*The honest limit:* no physical phone has shown this notification (B2). The
+receiver, the `PendingIntent` and `Notification.Builder` are Android surfaces that
+cannot run on the JVM, so what is tested is the decision they call and what is
+built is the manifest they live in. A device that refuses the broadcast, and a
+vendor ROM that draws actions differently, are unknown until someone installs it.

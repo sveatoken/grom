@@ -16,7 +16,9 @@ The dashboard is only visible when the operator is looking at the phone. A
 notification is the difference between noticing a crash in a minute and
 noticing it a week later.
 
-What it is **not**:
+What it is **not**: the foreground-service notification that keeps the server
+process alive (D116 — that one belongs to the app that started the server, and it
+is covered in `docs/TWO-IN-ONE.md` §3.4.2), and:
 
 - not telemetry: nothing is sent anywhere unless the operator entered a bot
   token and a chat ID and switched the feature on;

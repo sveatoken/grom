@@ -545,3 +545,30 @@ emit MUST be documented in `docs/TWO-IN-ONE.md`.
 MUST return `false` when no server is running, and `unbind()` MUST release the
 platform connection even after `onNullBinding` or `onBindingDied` (a registration
 that is dropped without `unbindService` leaks for the life of the process).
+
+### S4-R059 — the foreground notification belongs to the host (D116)
+`GromEmbed.Options` MUST accept `notificationChannel`, `notificationTitle`,
+`notificationText` and `notificationControls`, each nullable, where `null` keeps
+the stored value or the engine default and a blank string resets the field to the
+default. A host that supplies none of them MUST get exactly the notification it
+had before this requirement. The resolved wording MUST come from
+`EmbedNotification.resolve` (pure Kotlin, no `android.*`), which MUST collapse
+whitespace and control characters, cap each field, and substitute the default for
+a blank result, so a notification can never be nameless.
+
+The notification MUST draw only the host's strings and the engine's own
+constants. A token, port, path, bind address or error message MUST NOT be
+interpolated into it, and the wording MUST be persisted in the non-secret
+preferences (not `SecureStore`) so a sticky restart, which arrives with no
+intent, keeps it.
+
+`notificationControls` MUST default to `false`. When enabled, `Stop` and `Restart`
+MUST be delivered as explicit same-package broadcasts to a receiver that
+`:engine` declares `android:exported="false"` without an intent filter, through
+`PendingIntent`s created with `FLAG_IMMUTABLE`. The receiver MUST map the action
+by exact comparison (`NotificationAction.decide`) and MUST ignore anything else;
+an unknown action MUST NOT be treated as `Stop`. `Stop` MUST stop the service
+(state on disk preserved). `Restart` MUST rebuild the runtime inside the running
+service rather than stopping and starting the service, because Android 12+ refuses
+a foreground-service start from the background, and MUST replace the content line
+with a fixed engine sentence when the restart did not succeed.

@@ -559,6 +559,77 @@ receiver and the permission.
 **Stop.** `GromEmbed.stop(context)` stops the service and the heartbeat; state
 stays on disk.
 
+### 3.4.2 The notification: whose app is this? (D116)
+
+The foreground notification is the only part of the server an operator sees every
+day, and until v0.25.0 it said **"Grom is running"** inside every embedding
+application, on a channel named *Grom server*, with no way to stop the server
+from it. A host that shipped that told its users something false about whose app
+was running.
+
+Three fields and one switch fix it, and a host that sets none of them keeps
+exactly the notification it had:
+
+```kotlin
+GromEmbed.Options(
+    projectId = "my-wallet",
+    projectTitle = "My Wallet",
+    noticeVersion = "3",
+    notificationChannel  = "My Wallet server",           // the channel group
+    notificationTitle    = "My Wallet is serving",       // the locked-screen line
+    notificationText     = "Keeps your vault reachable", // the collapsed line
+    notificationControls = true                          // Stop / Restart
+)
+```
+
+| Field | Meaning | `null` (the default) |
+|---|---|---|
+| `notificationChannel` | The channel's visible name. It is where the operator silences this server without silencing the app. | engine default, *Grom server* |
+| `notificationTitle` | The one line on a locked screen. | engine default, *Grom is running* |
+| `notificationText` | The collapsed content line. | engine default |
+| `notificationControls` | Adds `Stop` and `Restart` buttons. | `false` — no new buttons appear |
+
+**What "a value" means.** `null` keeps what was stored (or the engine default), a
+string replaces it for this and later starts, and a **blank string resets it to
+the default**. The same convention as `controlPort`, so there is one rule.
+
+**What happens to the text.** `EmbedNotification` trims it, collapses runs of
+whitespace, turns control characters (a pasted newline, a tab, the Unicode line
+separators) into spaces, and caps each field (channel 40, title 64, text 120
+characters) without splitting a surrogate pair. A long translated string
+degrades; it cannot bury the title or fake a second notification.
+
+**What may never appear in it.** The engine draws only the host's own strings and
+its own constants. No token, port, path or error message is interpolated, and
+there is no code path that could add one — the notification is not a status
+surface. `GromEmbed.notification(context)` returns the wording if you want to
+show it on your own settings screen.
+
+**Where it is stored.** In the host's preferences (`GromPrefs`), because a sticky
+restart arrives with **no intent**: without a durable copy, the notification of a
+restarted server would silently fall back to "Grom is running" inside your app.
+The four keys are not secrets — by contract you never put a credential in them,
+and the engine has nowhere to put one.
+
+**The buttons.** `Stop` and `Restart` are explicit broadcasts to a receiver that
+`:engine` declares **`exported="false"` with no intent filter**, and the
+`PendingIntent` behind them is `FLAG_IMMUTABLE`. Nothing outside your package can
+deliver to them; that is why they need no permission and no uid check.
+
+- `Stop` stops the service: the run marker is closed, pending notifications are
+  flushed, and the data is kept.
+- `Restart` rebuilds the runtime **in place**, without dropping the service. That
+  is not a shortcut: on Android 12+ a foreground-service start from the
+  background is refused, so a stop-then-start from a notification could not bring
+  the server back. When the attempt fails, the content line is replaced by one
+  engine sentence (*Restart failed — open the app for details*) rather than
+  leaving your "is serving" line above a server that is not.
+- An action string the engine never sent is ignored — never treated as `Stop`,
+  because that is the destructive one.
+
+Both halves are measured by `tools/check-embed`, which builds a host that sets the
+wording and asserts the merged manifest carries the receiver unexported.
+
 ### 3.5 Configure the public data plane (D86, API 9)
 
 The control plane is loopback-only and always on. The **public** data plane
@@ -642,6 +713,7 @@ rather than re-prompting on every launch.
 | Size | +~38 MB APK with the runtime. Without it the engine, its dependencies and the agent script add **~5.6 MB** to a host APK (5,580,664 bytes on the debug host that `tools/check-embed` builds; debug builds are not shrunk, so a release host is at or below that). |
 | Permissions | Choose a profile (D115). `core` adds the service, the notification and the Doctor's permissions and **no** radio permission; `mesh` adds Bluetooth, Wi-Fi Direct and the legacy location caps. The merged manifest is the union with your own; a permission your host adds is a capability the server process also holds. |
 | Background | The same Doze/vendor-kill constraints as the standalone app. The host must expose the exemption and the boot opt-in. |
+| Notification | The wording is the host's (D116): channel name, title, text and whether `Stop`/`Restart` appear. The engine draws nothing but those strings and its own constants, and the buttons sit on a receiver no other package can reach. |
 
 ---
 
@@ -727,6 +799,11 @@ with its own scopes. Both can be paired into the same roster.
       `GromEmbed.setStartOnBoot(context, true)`. One without the other is silent.
 - [ ] `DATA_PLANE_BIND_FAILED` renders a **port** chooser, not a restart button.
 - [ ] `DATA_PLANE_ADDRESS_STALE` renders a **restart**, not a port chooser (D114).
+- [ ] Notification: `notificationChannel`, `notificationTitle` and
+      `notificationText` say **this app's** name, not Grom's (D116); the text
+      carries no credential.
+- [ ] `notificationControls = true` only if the app can explain what `Stop` and
+      `Restart` do; they are off by default.
 - [ ] Merged manifest reviewed.
 - [ ] The operator has been told: no uptime guarantee, no cloud account, no
       shared disk, and what "pair a device" means if you expose one.
@@ -838,3 +915,7 @@ own control.
 | a host asks only for the permissions it uses (D115) | `tools/test-policy` #92, `tools/check-embed` (builds a `core` host, merges a `mesh` host, and asserts both merged manifests — no Bluetooth, Nearby Wi-Fi, location or radio feature in the core one) |
 | an absent radio is named, not offered as a permission request (D115) | `MeshProfileTest`, `MeshServiceTest`, `tools/test-policy` #93 |
 | the screen states an absent radio instead of asking for it (D115) | `MeshScreen.bluetoothAbsent()`, `tools/test-policy` #94 |
+| the notification speaks as the host, and a host that says nothing is unchanged (D116) | `EmbedNotificationTest`, `EmbedExampleTest`, `tools/test-policy` #96 |
+| the notification's buttons are same-package only and match an exact action (D116) | `NotificationActionTest`, `tools/check-embed` (asserts the receiver arrives `exported="false"` with no filter), `tools/test-policy` #97 |
+| the notification draws no runtime value, and its wording is not a secret (D116) | `tools/test-policy` #98, `tools/check-embed` |
+| `Restart` really restarts, including the executor `stop` shuts down (D116) | `tools/test-policy` #99 |
