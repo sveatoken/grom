@@ -2440,3 +2440,148 @@ receiver, the `PendingIntent` and `Notification.Builder` are Android surfaces th
 cannot run on the JVM, so what is tested is the decision they call and what is
 built is the manifest they live in. A device that refuses the broadcast, and a
 vendor ROM that draws actions differently, are unknown until someone installs it.
+
+## D117 — WAN rendezvous is a directory of signed claims, and a punch is three signed signals
+**ACCEPTED.** A phone behind CGNAT has no inbound address. The existing answer is
+a reverse SSH tunnel to a VPS (D105–D111), which works but needs an SSH account
+and a VPS. This decision adds the *layer above* that: a rendezvous node that maps
+an identity to its current addresses, and a hole-punch that tries to remove the
+relay from the data path.
+
+The four rules that keep it honest:
+
+**1. The rendezvous node is not trusted, and stores no content.**
+`RendezvousRecord` is signed by the identity it names; `RendezvousBook` keeps the
+highest `sequence` while it is fresh, and refuses a full book rather than evicting
+a live entry. A relay that withholds a record causes a timeout; a relay that
+invents one cannot pass `Ed25519.verify`. The record carries endpoints — never a
+message, a key, or a password.
+
+**2. A punch is signalling only.** `PunchSignal` is `OFFER → ANSWER → CONFIRM`,
+each signed, inside a ±120 s replay window, with a `sessionId` fixed by the
+initiator. The relay's `observed` address is deliberately **outside** the
+signature: only the relay can know it and it must never become an identity. No
+application byte crosses the rendezvous node in a punch.
+
+**3. The route is chosen from measurements, and defaults to the relay.**
+`Reachability.decide` claims `DIRECT` only for a public side, `HOLE_PUNCH` only
+for two cone NATs or a datagram that already arrived, and falls back to `RELAY`
+for a symmetric side or an unmeasured NAT. A wrong "direct" costs a timeout on
+every call; a relay always works, only slower. `NONE` is a real answer, so a
+caller cannot retry forever without saying so.
+
+**4. This ships the decision, not a socket.** Like `superserver/nostr` (policy
+#23), the `wan/` package opens no socket, resolves no name and runs no timer. The
+transport that uses it is the operator's own relay, outside the process (D16:
+Grom does not call out by itself). That keeps the whole layer pure Kotlin under
+JVM tests and keeps the phone's battery and reachability policy where it already
+lives.
+
+*Deliberately not done:* a built-in STUN client (a new dependency and an outbound
+call); a central Grom relay service (a trust and cost decision, not code); UDP
+transport in the engine (D47 keeps TLS and the data path outside); and storing
+records on disk (a fresh record is cheap; a stale stored one is a liability).
+
+*Enforced by:* `WanEndpointTest`, `RendezvousRecordTest`, `RendezvousBookTest`,
+`PunchSignalTest`, `ReachabilityTest`, `tools/test-policy` #100, `docs/WAN.md`.
+
+## D118 — the offline mailbox holds ciphertext only, and the outbox waits for an ACK
+**ACCEPTED.** A peer that is asleep cannot be reached; a message that is dropped
+is lost. Store-and-forward fixes that, and the relay that stores it must not be
+able to read it.
+
+**1. The envelope has no plaintext field.** `MailboxEnvelope` is `id`, sender,
+recipient, `ciphertext`, `nonce`, `createdAtMs`, `expiresAtMs` — and nothing
+else. `fromJson` additionally refuses a document that carries `text`, `body`,
+`content`, `message`, `plaintext`, `payload`, `data` or `secret`. Grom cannot
+*verify* that the bytes are encrypted (it does not hold the key and must not), so
+the guarantee is: nothing Grom writes is readable, and nothing shaped like
+plaintext is accepted.
+
+**2. Delivery deletes.** `FileMailboxStore.remove` is called by `Outbox.ack`, and
+a message that expires or exhausts its retries is removed too. The mailbox is a
+courier, not an archive.
+
+**3. The outbox dedupes, orders and retries.** `Outbox` keys by message id (a
+replayed batch is a no-op), preserves per-recipient order (an older message
+blocks a newer one to the same peer, and does not block another peer), backs off
+exponentially (15 s → 30 min, eight attempts) and removes a message only on an
+ACK or on expiry. An `IN_FLIGHT` message that is never acknowledged returns to
+`PENDING` on the next attempt, so a lost ACK costs one duplicate attempt, never a
+lost message.
+
+**4. Bounds are part of the format.** 256 KiB per payload, a 24-hour maximum TTL
+(a stale ciphertext is worthless), 512 messages and 16 MiB per recipient. A full
+mailbox refuses with a named result, never evicts a live message.
+
+*Deliberately not done:* a server-side queue that outlives its TTL (that is an
+archive, and an archive is a different privacy decision); a per-message receipt
+the sender can query without the recipient's key (it would leak who is talking to
+whom); and compressing or inspecting the ciphertext (both require reading it).
+
+*Enforced by:* `MailboxEnvelopeTest`, `FileMailboxStoreTest`, `OutboxTest`,
+`tools/test-policy` #101–#102, `docs/WAN.md`.
+
+## D119 — contacts are public keys, and a merge is a total order
+**ACCEPTED.** Multi-device sync needs two things Grom did not have: a way to
+remember a peer's key, and a way for two devices to agree on a shared state.
+
+**1. A contact never changes its key in place.** `ContactBook.add` refuses a
+different public key under a known node id with `KEY_CONFLICT`; the operator must
+remove and re-add. A node id is a hash of the key, so the alternative would let an
+import silently swap the key a fingerprint was verified against. A contact has no
+private-key field, and `verify` is the only thing that makes it trusted.
+
+**2. A merge must be commutative and idempotent.** `StateSync.merge` orders by
+`version`, then `updatedAtMs`, then `deviceId` — a total order, so two phones that
+receive the same batches in either order agree. A tombstone wins by the same rules
+and carries no value. A secret-shaped value (a private-key header, `nsec1…`,
+`bearer …`, `password=`) is refused at merge time, because a state map is not a
+vault and a caller that put a secret there would find it in every export.
+
+*Deliberately not done:* automatic contact import from a rendezvous record (a
+signed record proves the key, not that the operator wants it); last-writer-wins on
+wall clocks alone (phones disagree); and a delete that is a plain removal (it
+would resurrect on the next sync from a device that had not seen it).
+
+*Enforced by:* `ContactBookTest`, `StateSyncTest`, `tools/test-policy` #103,
+`docs/WAN.md`.
+
+## D120 — reachability is measured, and the device window is bounded and address-free
+**ACCEPTED.** "The server is running" and "a peer can reach it" are different
+sentences, and the dashboard only knew the first. `ConnectionState` projects the
+status document into `RELAY / LAN / LOCAL / OFFLINE / UNKNOWN` from measured
+facts, with `UNKNOWN` whenever a fact was not measured — an unmeasured network is
+never called `LAN`, and a bind whose address left the device (D114) is `OFFLINE`,
+not `LAN`.
+
+`TelemetryWindow` records what a real phone does — network changes, screen state,
+memory, battery, restarts, relay reconnects — in a bounded, in-memory ring (256
+samples, 24 hours), with a kind and one number, never an address or a message. A
+status read samples at most once a minute; nothing persists. This is the device-
+test surface the project has been missing, and it is deliberately not a logger.
+
+*Enforced by:* `ConnectionStateTest`, `TelemetryWindowTest`,
+`tools/test-policy` #104, `docs/WAN.md`, the `reachability` and `telemetry`
+blocks in `GET /v1/status`.
+
+## D121 — an unclean stop is a decision, and a damaged identity is a refusal
+**ACCEPTED.** `START_STICKY` brings the service back and every store already writes
+temp-then-rename, so the common recovery case is "nothing to do". `StoreRecovery`
+decides the uncommon one from the files it is handed: a `.tmp` is quarantined, a
+damaged optional store is dropped and the rest is served, and a damaged **required**
+store (identity, pairing) means **refuse to start**. Recreating an identity empty
+would mint a new node and orphan every peer — a red screen with a reason is the
+lesser failure. The only path to `FRESH_START` is that there was nothing to serve.
+
+*Enforced by:* `StoreRecoveryTest`, `tools/test-policy` #105.
+
+## D122 — the client endpoint is configuration, never a code branch
+**ACCEPTED.** `ServerEndpoint` turns one configuration value into the base URL a
+client uses: `local:<port>` for the server on this phone, or a full `http(s)://`
+URL for any other. The caller — the same `GromConnectClient`, the same calls —
+does not change when the server moves. A bare `host:port` is refused, because
+guessing a scheme would silently choose a security level, and an empty value
+falls back to nothing rather than to a public host.
+
+*Enforced by:* `ServerEndpointTest`, `tools/test-policy` #106, `docs/WAN.md`.

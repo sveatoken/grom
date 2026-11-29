@@ -69,6 +69,8 @@ second process (D58).
 | AI gateway against a live provider | **open** — every shape is proven against a real loopback provider and fakes; a live vendor call needs the operator's own key (`GROM_AI_LIVE_*`) |
 | Server network (mesh) | **delivered in code** — signed LAN beacon, BLE and Wi-Fi Direct discovery, Bluetooth Classic as a secure RFCOMM carrier, an address-free roster, a scoped relay to another phone's services and AI gateway, API 11; guide in `docs/MESH.md`, contract in `docs/specs/S8-server-mesh.md` (D99–D104) |
 | Server network on a device | **open** — no physical phone has run the Bluetooth or Wi-Fi Direct radios; two and three servers are proven over real loopback sockets |
+| WAN reachability, offline delivery and resilience | **delivered (pure core)** — signed rendezvous claims and `OFFER/ANSWER/CONFIRM` punch signalling with a measurement-based `DIRECT/HOLE_PUNCH/RELAY/NONE` decision (D117), a ciphertext-only deleting mailbox and an ACK'd outbox with dedupe and per-recipient order (D118), a contact book that cannot swap a key and a commutative state merge (D119), a measured `reachability` state and a bounded device window in `/v1/status` (D120), a recovery decision that refuses to replace a damaged identity store (D121), and a client endpoint that is one configuration value (D122); guide in `docs/WAN.md` |
+| WAN reachability on a device | **open** — no relay, NAT probe or physical phone has been exercised; the decisions are exhaustive under JVM tests and the device checklist is `docs/WAN.md` §5.1 |
 
 When the runtime is genuinely absent, the app reports `MISSING_RUNTIME` and the
 agent endpoints answer `503` naming the missing file. That is the designed

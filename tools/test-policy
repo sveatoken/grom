@@ -663,6 +663,58 @@ check "a restart from the notification can actually restart the runtime" \
 check "check-embed builds both profiles and reads both merged manifests" \
   bash -c "grep -q 'hostmesh' tools/check-embed && grep -q 'missingDimensionStrategy(\"profile\", \"core\")' tools/check-embed && grep -q 'missingDimensionStrategy(\"profile\", \"mesh\")' tools/check-embed && grep -q 'the core host declares no Bluetooth permission' tools/check-embed && grep -q 'the mesh host still declares the radios' tools/check-embed && grep -q 'MERGED_CORE' tools/check-embed && grep -q 'MERGED_MESH' tools/check-embed && grep -q '3.1.1 The profile' docs/TWO-IN-ONE.md && grep -q 'Choose a profile' docs/EMBEDDING.md && grep -q 'MESH_NOT_IN_BUILD' docs/MESH.md"
 
+# 100. The WAN layer is a decision, not a socket (D117). Like `superserver/nostr`
+#      (#23), `wan/` may not open a connection, resolve a name or use an Android
+#      API: the relay is the operator's, and the whole layer is a JVM test. The
+#      book keeps the highest sequence, and the punch signature must not cover
+#      the relay's observation — that is a hint, never an identity.
+check "the WAN layer opens no socket, keeps the highest claim, and signs no observation" \
+  bash -c "grep -q 'object Reachability' $MAIN/wan/Reachability.kt && grep -q 'PUNCH_CONFIRMED' $MAIN/wan/Reachability.kt && grep -q 'SYMMETRIC_NAT' $MAIN/wan/Reachability.kt && grep -q 'Path.NONE' $MAIN/wan/Reachability.kt && grep -q 'record.sequence < existing.sequence' $MAIN/wan/RendezvousBook.kt && grep -q 'REJECTED_FULL' $MAIN/wan/RendezvousBook.kt && ! grep -rnE 'Socket|WebSocket|openConnection|java\.net\.(Http|URI)|^import android\.' $MAIN/wan --include='*.kt' && grep -q 'fun acceptsAfter(previous: Kind?)' $MAIN/wan/PunchSignal.kt && ! sed -n '/fun canonicalBytes/,/^    }/p' $MAIN/wan/PunchSignal.kt | grep -q 'observed' && grep -q 'class ReachabilityTest' engine/src/test/java/app/grom/server/wan/ReachabilityTest.kt"
+
+# 101. The relay stores ciphertext and deletes it on delivery (D118). The
+#      envelope type has no plaintext field, `fromJson` refuses a document shaped
+#      like one, the write is temp-then-rename, and the ACK removes the durable
+#      copy. A store that kept a delivered message would be an archive, which is
+#      a different decision.
+check "the mailbox is ciphertext only, atomic, deleting and bounded" \
+  bash -c "grep -q 'data class MailboxEnvelope' $MAIN/mailbox/MailboxEnvelope.kt && ! grep -qE 'val (text|body|content|message|payload):' $MAIN/mailbox/MailboxEnvelope.kt && grep -q 'PLAINTEXT_KEYS' $MAIN/mailbox/MailboxEnvelope.kt && grep -q 'MAX_CIPHERTEXT_BYTES' $MAIN/mailbox/MailboxEnvelope.kt && grep -q 'MAX_MESSAGES_PER_RECIPIENT' $MAIN/mailbox/MailboxEnvelope.kt && grep -q 'temp.renameTo(target)' $MAIN/mailbox/FileMailboxStore.kt && grep -q 'store?.remove(entry.envelope.recipientNodeId, id)' $MAIN/mailbox/Outbox.kt && grep -q 'class FileMailboxStoreTest' engine/src/test/java/app/grom/server/mailbox/FileMailboxStoreTest.kt"
+
+# 102. The outbox is what makes "send it when the peer wakes" safe (D118): the
+#      same id cannot be queued twice, a newer message to one peer waits behind
+#      an older one, and a message leaves only on an ACK (or on expiry after a
+#      bounded number of backoffs).
+check "the outbox dedupes, keeps per-recipient order and waits for an ACK" \
+  bash -c "grep -q 'if (entries.containsKey(envelope.id)) return EnqueueResult.DUPLICATE' $MAIN/mailbox/Outbox.kt && grep -q 'heads\[entry.envelope.recipientNodeId\] != entry.sequence' $MAIN/mailbox/Outbox.kt && grep -q 'fun ack(id: String): Boolean' $MAIN/mailbox/Outbox.kt && grep -q 'fun backoffFor(attempts: Int): Long' $MAIN/mailbox/Outbox.kt && grep -q 'attempts >= MailboxLimits.MAX_ATTEMPTS' $MAIN/mailbox/Outbox.kt && grep -q 'order is preserved per recipient' engine/src/test/java/app/grom/server/mailbox/OutboxTest.kt"
+
+# 103. A contact is a public key and a merge has a total order (D119). A node id
+#      is a hash of its key, so a different key under a known id is refused, not
+#      replaced; and `StateSync` orders by version, then time, then device id so
+#      two phones that see the same batches agree. Neither object has a field for
+#      private material.
+check "a contact cannot change its key in place and a merge is totally ordered" \
+  bash -c "grep -q 'existing.publicKey != contact.publicKey' $MAIN/sync/ContactBook.kt && grep -q 'return ContactResult.KEY_CONFLICT' $MAIN/sync/ContactBook.kt && ! grep -qE 'val (seed|privateKey|secret):' $MAIN/sync/ContactBook.kt && grep -q 'left.version != right.version' $MAIN/sync/StateSync.kt && grep -q 'left.updatedAtMs != right.updatedAtMs' $MAIN/sync/StateSync.kt && grep -q 'left.deviceId > right.deviceId' $MAIN/sync/StateSync.kt && grep -q 'SECRET_MARKERS' $MAIN/sync/StateSync.kt && grep -q 'a changed key under the same node id is a conflict' engine/src/test/java/app/grom/server/sync/ContactBookTest.kt"
+
+# 104. The screen says how a peer can actually reach the server, and the device
+#      window is bounded (D120). An unmeasured network is UNKNOWN, never LAN; a
+#      bind whose address left is OFFLINE (D114); and neither `reachability` nor
+#      `telemetry` carries an address into `/v1/status`.
+check "reachability is measured, unknown is never LAN, and telemetry is bounded" \
+  bash -c "grep -q 'if (serving == null && relayConnected == null) return LinkState.UNKNOWN' $MAIN/telemetry/ConnectionState.kt && grep -q 'BindKind.LAN, BindKind.PUBLIC -> when (localNetworkPresent)' $MAIN/telemetry/ConnectionState.kt && grep -q 'false -> LinkState.OFFLINE' $MAIN/telemetry/ConnectionState.kt && grep -q 'null -> LinkState.UNKNOWN' $MAIN/telemetry/ConnectionState.kt && grep -q 'const val MAX_SAMPLES' $MAIN/telemetry/TelemetryWindow.kt && grep -q 'const val RETAIN_MS' $MAIN/telemetry/TelemetryWindow.kt && grep -q '\"reachability\" to reachability' $MAIN/ServerRuntime.kt && grep -q '\"telemetry\" to telemetry.snapshot()' $MAIN/ServerRuntime.kt && grep -q 'class ConnectionStateTest' engine/src/test/java/app/grom/server/telemetry/ConnectionStateTest.kt"
+
+# 105. Recovery never turns damage into an empty store (D121). A `.tmp` is
+#      quarantined and an optional store may be dropped, but a corrupt REQUIRED
+#      store refuses to start: recreating an identity empty would mint a new node
+#      and orphan every peer.
+check "a damaged required store refuses to start instead of starting empty" \
+  bash -c "grep -q 'if (corruptRequired.isNotEmpty())' $MAIN/store/StoreRecovery.kt && grep -q 'RecoveryVerdict.REFUSE_START' $MAIN/store/StoreRecovery.kt && grep -q 'val mayStart: Boolean get() = verdict != RecoveryVerdict.REFUSE_START' $MAIN/store/StoreRecovery.kt && grep -q 'a corrupt required store refuses to start' engine/src/test/java/app/grom/server/store/StoreRecoveryTest.kt"
+
+# 106. Local and remote are one configuration value, not a code branch (D122).
+#      `local:<port>` builds a loopback URL; a remote endpoint must be a full
+#      http(s) URL; a bare `host:port` is refused because guessing a scheme would
+#      silently choose a security level, and an empty value defaults to nothing.
+check "the client endpoint is configuration and a bare host is refused" \
+  bash -c "grep -q 'data class ServerEndpoint' sdk/src/main/java/app/grom/sdk/connect/ServerEndpoint.kt && grep -q 'fun local(port: Int = DEFAULT_LOCAL_PORT)' sdk/src/main/java/app/grom/sdk/connect/ServerEndpoint.kt && grep -q 'text.startsWith(\"local:\", ignoreCase = true)' sdk/src/main/java/app/grom/sdk/connect/ServerEndpoint.kt && grep -q 'return runCatching { remote(text) }.getOrNull()' sdk/src/main/java/app/grom/sdk/connect/ServerEndpoint.kt && grep -q 'val text = raw?.trim().orEmpty()' sdk/src/main/java/app/grom/sdk/connect/ServerEndpoint.kt && grep -q 'class ServerEndpointTest' sdk/src/test/java/app/grom/sdk/connect/ServerEndpointTest.kt && grep -q 'an empty or bare value is refused' sdk/src/test/java/app/grom/sdk/connect/ServerEndpointTest.kt"
+
 echo
 TOTAL=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ]; then

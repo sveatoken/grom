@@ -31,6 +31,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1S — the data plane follows the network** | **done** | `BindFreshness` + `SuperBindPolicy.isStale` (only a specific address can go stale, `UNKNOWN` is not `STALE`), `NetworkWatcher` callback → `refreshDataPlane()` → `reload(forceRebind = true)` only when serving and measured stale, `stale` in the status, `DATA_PLANE_ADDRESS_STALE` with a restart advice; D114 |
 | **1T — the permissions a host actually asks for** | **done** | `profile` flavour dimension on `:engine` (`core` / `mesh`), the ten radio permissions and two features moved out of `src/main` into `src/mesh`, `MeshProfile` (`GRANTED` / `MISSING` / `NOT_IN_BUILD`), `MESH_NOT_IN_BUILD` per radio, `tools/check-embed` builds and merges both profiles; D115 |
 | **1U — the foreground notification belongs to the host** | **done** | `notificationChannel`/`Title`/`Text`/`Controls` on `GromEmbed.Options` (`null` keeps, blank resets), a pure `EmbedNotification` that sanitises and caps the text, same-package `Stop`/`Restart` on an `exported="false"` receiver with an immutable `PendingIntent`, and a restart that rebuilds the runtime in place because a stop/start from the background is refused on Android 12+; D116 |
+| **1V — reaching a phone over the internet, and surviving a kill** | **done (pure)** | `wan/` signed rendezvous claims + `OFFER/ANSWER/CONFIRM` punch signalling + a measurement-based `DIRECT/HOLE_PUNCH/RELAY/NONE` decision (D117); `mailbox/` ciphertext-only envelopes, a deleting file store, and an outbox with dedupe, per-recipient order and ACK/backoff (D118); `sync/` contact book (no in-place key change) and a commutative `StateSync` merge (D119); `telemetry/` `ConnectionState` + a bounded device window, exposed as `reachability`/`telemetry` in `/v1/status` (D120); `store/StoreRecovery` refuses to replace a damaged identity store (D121); `ServerEndpoint` makes local-vs-remote a configuration value (D122); `docs/WAN.md` |
 | **1B — core hardening** | **next** | `apps/AppManifest.kt`, `apps/PortAllocator.kt`, `apps/HealthGate.kt`, `apps/ReleaseStore.kt`, `proc/ChildProcess.kt`, `adapters/`, `auth/Scope.kt` — none exist yet |
 | **2 — Application Manager MVP** | **blocked by 1B** | `apps/ApplicationManager.kt`, `apps/AppSupervisor.kt`, the gateway, `/v1/apps` |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -38,7 +39,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.25.0` (versionCode 27). The fourteen gates in `tools/run-gates`
+Current version: `0.26.0` (versionCode 28). The fourteen gates in `tools/run-gates`
 are the baseline; every phase below adds tests, not gates that replace them.
 
 **The next concrete action** is T-01 (`apps/AppManifest.kt`), because every later

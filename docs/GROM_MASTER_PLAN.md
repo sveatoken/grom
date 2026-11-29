@@ -949,6 +949,13 @@ address, or a mesh VPN with a reachable coordination point. There is no
 port-forwarding recipe that fixes CGNAT from outside, as `docs/SUPER-SERVER.md` §5
 already says.
 
+**v0.26.0 adds the decision layer, not the transport.** `docs/WAN.md` and D117
+define a rendezvous claim, a signed hole-punch exchange and a route that falls
+back to a relay; the relay itself is the operator's node, outside the process,
+and Grom still opens no outbound connection on its own (D16). CGNAT is therefore
+still *solved by an outbound path the operator provides* — a reverse SSH tunnel,
+a mesh VPN, or a relay — never by binding `PUBLIC`.
+
 ### L.6 Test status for every row
 
 `[DEVICE]` for all of them. Nothing here has been reached from another machine
