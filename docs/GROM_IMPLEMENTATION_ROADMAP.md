@@ -33,18 +33,20 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1U — the foreground notification belongs to the host** | **done** | `notificationChannel`/`Title`/`Text`/`Controls` on `GromEmbed.Options` (`null` keeps, blank resets), a pure `EmbedNotification` that sanitises and caps the text, same-package `Stop`/`Restart` on an `exported="false"` receiver with an immutable `PendingIntent`, and a restart that rebuilds the runtime in place because a stop/start from the background is refused on Android 12+; D116 |
 | **1V — reaching a phone over the internet, and surviving a kill** | **done (pure)** | `wan/` signed rendezvous claims + `OFFER/ANSWER/CONFIRM` punch signalling + a measurement-based `DIRECT/HOLE_PUNCH/RELAY/NONE` decision (D117); `mailbox/` ciphertext-only envelopes, a deleting file store, and an outbox with dedupe, per-recipient order and ACK/backoff (D118); `sync/` contact book (no in-place key change) and a commutative `StateSync` merge (D119); `telemetry/` `ConnectionState` + a bounded device window, exposed as `reachability`/`telemetry` in `/v1/status` (D120); `store/StoreRecovery` refuses to replace a damaged identity store (D121); `ServerEndpoint` makes local-vs-remote a configuration value (D122); `docs/WAN.md` |
 | **1W — the WAN relay node, and the phone side of it** | **done** | `tools/relay/GromRelay.java` — one JDK 17 program, loopback by default, `--acknowledge-public` for anything else, no Docker/PostgreSQL/systemd (D123); self-certifying mailbox auth (`x-grom-public-key`, key id = hash of the key, nonce remembered after verification, replayed/stale refused) and ciphertext-only stores that delete on ACK and refuse to start empty (D124); `sdk/.../relay/WanRelayClient` on the existing transport/signer/canonical string with an inbox path it cannot point at another node (D125); `AnnounceSequence` makes the publish counter monotone across a clock that moved backwards; `tools/test-relay` (27 checks, real loopback socket) joins `run-gates` and CI |
-| **1B — core hardening** | **next** | `apps/AppManifest.kt`, `apps/PortAllocator.kt`, `apps/HealthGate.kt`, `apps/ReleaseStore.kt`, `proc/ChildProcess.kt`, `adapters/`, `auth/Scope.kt` — none exist yet |
-| **2 — Application Manager MVP** | **blocked by 1B** | `apps/ApplicationManager.kt`, `apps/AppSupervisor.kt`, the gateway, `/v1/apps` |
+| **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`; beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `apps/ReleaseStore.kt`, `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
+| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the seven `/grom/v1/apps/*` routes, Binder API 13, `Meni → Hosted apps` (D126). Still missing: the **gateway** (T-16/T-17), the release store (T-03) and dependency installation — a hosted program is supervised and can do background work, but is **not reachable through the data plane** |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
 | **4 — multi-device** | blocked by 3 | `cluster/` — identity/pairing delivered as 1F and the hub as 1G; placement, discovery and a phone-side roster remain |
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.27.0` (versionCode 29). The fifteen gates in `tools/run-gates`
+Current version: `0.28.0` (versionCode 30). The fifteen gates in `tools/run-gates`
 are the baseline; every phase below adds tests, not gates that replace them.
 
-**The next concrete action** is T-01 (`apps/AppManifest.kt`), because every later
-task either consumes a validated manifest or is blocked on one existing.
+**The next concrete action** is T-16/T-17 (the gateway and the app routes), because
+every other part of 1B/2 is landed and tested and a hosted program still cannot be
+reached through the authenticated data plane. §9 and §10 below record exactly what
+landed, what is deliberately still open, and why.
 
 ---
 
@@ -957,3 +959,69 @@ Gate: `tools/run-gates` **14/14**, policy **88/88** (#86–#88), lint 0/0.
 Not closed: a host still cannot opt out of the mesh permissions it does not use
 (the `core`/`mesh` split is not built), there are still no instrumentation tests,
 and nothing here was measured on a physical phone (B2).
+
+---
+
+## 9. Hosted programs — what landed and what did not (D126, D127)
+
+**Landed (2026-11).** The runtime half of phase 1B. `engine/.../apps/` now carries
+a definition with validation and stable codes (`AppSpec`, `AppSpecValidator`), an
+atomically written registry that refuses to load a corrupt file rather than
+serving an empty list (`AppRegistry`), automatic port allocation disjoint from
+every port the server binds (`AppPorts`, 47200–47299), a per-program supervisor
+with backoff, quarantine and health (`AppSupervisor`), a bounded redacting log
+(`AppLogBuffer`), per-program directories and an environment built from scratch
+(`AppLayout`), the launch itself (`AppLauncher`), and the Android half that
+actually spawns, pipes and probes (`AndroidAppManager`). Control surface:
+`GET /grom/v1/apps`, `POST /grom/v1/apps/{action,install,logs}`, behind the
+existing bearer authentication, plus an `apps` block in the status document.
+
+Tasks closed: **T-02, T-04, T-05, T-10, T-11** (runtime half), **T-08/T-26**
+status fields. Measured, not assumed: `docs/APPS.md` §2–§3.
+
+**Not landed, in dependency order.**
+
+| Task | Why it is next, and what is missing |
+|---|---|
+| T-16, T-17 — gateway + app routes | **The biggest gap.** A hosted program listens on loopback and *nothing in Grom proxies to it*. It can do background work and be reached by other software on the phone, but it is not reachable through the authenticated data plane. Without this the feature is supervision, not serving |
+| T-03, T-12, T-13 — release store, local and HTTPS sources | A definition points at a directory the operator already filled. There is no "install this artifact" step, and no `npm` on the device (APPS.md §2), so dependencies must arrive vendored |
+| T-18 — secret sets | **Landed (D128)**: `secretEnv` names are sealed at rest and an unreadable one refuses the start. What is still missing is a UI to *enter* a new value for an existing program (the definition dialog replaces it whole) |
+| T-19 — UI card | **Landed (D126)**: `Meni → Hosted apps`, backed by Binder API 13 |
+| T-34–T-36 — backup and restore | **Landed (D129)**: a checksummed archive and an all-or-nothing restore |
+| T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
+
+Gate: `tools/test-policy` **115/115** (#111–#115 new), `docs/APPS.md`.
+
+---
+
+## 10. Hosted programs, completed (D128–D130)
+
+**Landed (2026-11).** The three gaps §9 left open, and the UI:
+
+- **D128** — a declared secret is sealed through `AndroidKeystoreSecretBox`; a
+  definition with a secret and no box is refused rather than written in the
+  clear, and a sealed value that cannot be opened is named in the status and
+  stops the program (`APP_SECRET_UNREADABLE`) instead of starting it without a
+  key.
+- **D129** — `AppBackup`: a directory archive with a per-file SHA-256 manifest,
+  a restore that verifies everything before writing anything, refuses a path
+  that could leave the program's directory, never follows a symlink, and needs
+  `replace=true` to overwrite live data.
+- **D130** — `AppPowerPolicy` + `AppWakeLock`: a partial wake lock only while a
+  program runs, bounded to ten minutes and renewed by the supervisor, released
+  when the last program stops.
+- **Binder API 13** — seven methods (`appsStatusJson`, `appsActionJson`,
+  `appsInstallJson`, `appsLogsJson`, `appsBackupJson`, `appsBackupsJson`,
+  `appsRestoreJson`), every one through `requireSameSigner()`, and
+  `Meni → Hosted apps` as their view.
+
+Still open, and why:
+
+| Gap | Why it is still open |
+|---|---|
+| **Per-program public exposure** (T-16, T-17) | a hosted program listens on loopback. Exposing one needs its own decision (which program, which hostname, which credential) — the SSH tunnel already solves this for the data plane |
+| Dependency installation | no `npm` on the device; programs ship `node_modules` |
+| A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
+| Real-device behaviour | no phone and no emulator in this environment (B2) |
+
+Gate: `tools/test-policy` **120/120** (#116–#120 new), `docs/APPS.md`.

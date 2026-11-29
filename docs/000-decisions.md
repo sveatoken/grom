@@ -2644,3 +2644,128 @@ exposes `AnnounceSequence.next`; the host persists the value it owns).
 
 *Enforced by:* `WanRelayClientTest`, `AnnounceSequenceTest`, `tools/test-policy`
 #110, `docs/WAN.md` §12.
+
+## D126 — Grom hosts the operator's Node programs, and only as programs
+**ACCEPTED.** A hosted program is a definition, not a binary. It is a `.js`
+file inside its own directory, run by the Node runtime that already ships as an
+APK native library, executed from `ApplicationInfo.nativeLibraryDir` — the
+mechanism D34 established for the agent, reused rather than reinvented. Nothing
+is `execve`d from app-private storage, which Android denies for apps targeting
+API 29+.
+
+Every decision lives in a pure object (`AppSpecValidator`, `AppPorts`,
+`AppSupervisor`, `AppLayout`, `AppLauncher`) so the JVM tests cover it;
+`AndroidAppManager` only spawns, pipes and probes. One supervisor per program:
+one broken program cannot quarantine its neighbours.
+
+Isolation is not a promise, it is construction: one directory tree per program,
+an environment built from scratch rather than inherited, reserved supervisor
+variables that a definition cannot set, an entry that must stay inside the
+program's directory, and a bounded log that redacts secrets on the way in.
+
+*Deliberately not done:* package installation (there is no `npm` on the device
+and the server does not reach the network — D16); a reverse proxy per program;
+a wake lock for the whole server; dynamic code loading from an operator upload.
+
+*Enforced by:* `AppSpecTest`, `AppPortsTest`, `AppSupervisorTest`,
+`AppLogBufferTest`, `AppLayoutTest`, `AppRegistryTest`, `AppLauncherTest`,
+`tools/test-policy` #111–#114, and `docs/APPS.md`.
+
+## D127 — SQLite is the default store, PGlite is the opt-in PostgreSQL
+**ACCEPTED.** Measured on the bundled runtime (not on a desktop Node):
+
+| | SQLite (`node:sqlite`) | PGlite 0.6.1 | PostgreSQL 18.7 (Termux) |
+|---|---|---|---|
+| Runs inside a Grom app | yes | yes | **no** — `execve` from app storage is denied, and the Termux prefix is compiled in |
+| RSS | ≈43 MB | ≈310 MB | n/a |
+| Boot | ≈0 ms | ≈14 s | n/a |
+| PostgreSQL SQL (JSONB, UUID, `NUMERIC(78,0)`, `RETURNING`, `ON CONFLICT`, `FOR UPDATE`, PL/pgSQL, advisory locks) | no | **verified yes** | yes |
+| Wire protocol for `pg` clients | no | **verified yes** (`pglite-socket`) | yes |
+
+SQLite is therefore the default, and PGlite is selected only when PostgreSQL
+semantics are required and the memory budget allows it — the rule lives in
+`AppBackendDecision`, including the downgrade when memory is tight, because a
+downgrade an operator cannot see is a silent lie.
+
+One measured trap is recorded rather than papered over: `node:sqlite` returns a
+large `NUMERIC` as an IEEE-754 double (`123456789012345678901234567890` became
+`1.2345678901234568e+29`). A financial program must store amounts as `TEXT` or
+as integer minor units. PGlite does not have this problem; its `NUMERIC(78,0)`
+round-tripped exactly.
+
+*Deliberately not done:* bundling PGlite (29 MB of `node_modules`, dead weight
+for every operator who does not need it); bundling a PostgreSQL server (not
+runnable); introducing a new database runtime for a use case SQLite covers.
+
+*Enforced by:* `AppSpecTest` (backend decision), `AppLayoutTest` (where each
+backend's files live), `tools/test-policy` #115, and the measurements in
+`docs/APPS.md` §3.
+
+## D128 — A hosted program's secret is sealed at rest, and an unreadable one stops it
+**ACCEPTED.** An environment entry named in `AppSpec.secretEnv` is written
+through `AndroidKeystoreSecretBox` (AES-256-GCM under a non-exportable Keystore
+key) exactly as the SSH credential and the AI key already are. The registry
+document therefore never contains the credential, and a definition that declares
+a secret with no way to seal it is **refused** rather than written in the clear:
+`APP_REGISTRY_WRITE_FAILED`, nothing written.
+
+The failure direction is the interesting half. A sealed value that cannot be
+opened (key rotated, backup restored on another phone, corrupted ciphertext) is
+**named** in the status document as `secretUnreadable`, and the manager refuses
+to start that program with `APP_SECRET_UNREADABLE`. The alternative — starting
+it without the value — fails later inside the program, where it looks like a
+program bug instead of a missing key.
+
+The definition still loads and is still listed, so the operator can see the
+program and re-enter the key; dropping it from the registry would be the same
+"it vanished" lie D121 forbids.
+
+*Deliberately not done:* sealing every environment value. Sealing is a declared
+choice per name, because a program's `RPC_URL` is configuration, not a secret,
+and a document nobody can read is not more secure, only harder to repair.
+
+*Enforced by:* `AppSecretsTest`, `tools/test-policy` #116, `docs/APPS.md` §5.2.
+
+## D129 — Backup is an archive with a checksummed manifest, and restore is all-or-nothing
+**ACCEPTED.** One program's state is copied into a directory holding
+`manifest.json` (one `path`, `size`, `sha256` per file) plus `data/` and,
+optionally, `app/`. Three rules make a restore safe:
+
+1. **Nothing in the archive is trusted.** `..`, an absolute path, a backslash
+   and an empty segment are refused (`RESTORE_UNSAFE_PATH`) before any file is
+   opened; a symlink is neither followed nor recreated, because its target may
+   be outside the program's directory.
+2. **Every file is verified before anything is written** — size and SHA-256. A
+   mismatch refuses the whole restore, so a tampered archive can never leave a
+   half-replaced application.
+3. **Restore is all-or-nothing**, and overwriting live data needs
+   `replace=true`: unpack into a sibling temporary directory, then swap.
+
+Backups live outside the programs' root (`files/grom/app-backups/<id>/<epoch>`),
+so an archive can never collide with a program id and `uninstall` cannot take
+its own backups with it.
+
+*Deliberately not done:* a tarball format (it needs a format decision and a
+library for no benefit here); automatic scheduled backups (a timer that writes
+to flash is an operator's choice, not a default).
+
+*Enforced by:* `AppBackupTest`, `tools/test-policy` #117, `docs/APPS.md` §5.5.
+
+## D130 — The wake lock belongs to running programs, and every window is bounded
+**ACCEPTED.** A partial wake lock is held **only while at least one hosted
+program is running**, acquired for a bounded window (`MAX_HOLD_MS`, ten
+minutes) and renewed on the supervisor tick, released when the last program
+stops and on service shutdown.
+
+This is deliberately narrower than "keep the server awake": a lock held for the
+whole server drains a battery for a phone that hosts nothing, which is the
+trade D126 already refused. Because the window expires on its own, a leaked
+lock costs at most one window; because it is renewed only while the reason
+exists, a stopped program cannot keep the phone awake.
+
+*Deliberately not done:* per-program locks (there is nothing to differentiate —
+the CPU is either awake for the runtime or not), and a lock that survives with
+no programs (that is a battery bug with a permission attached).
+
+*Enforced by:* `AppPowerPolicyTest`, `tools/test-policy` #118, `docs/APPS.md`
+§7.

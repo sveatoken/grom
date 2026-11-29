@@ -162,11 +162,13 @@ check "server29 replaces the service with the gated export" \
 
 # 27. outbound client sockets exist only where a documented feature needs them:
 #     the loopback agent client, the operator's Lightning backend, the SSH bridge
-#     (D58) and the alert delivery (D65). Server sockets are separate and covered
-#     by check 6. A notifier reaches the network only through the shared
-#     transport seam, so it holds no socket symbol of its own.
+#     (D58), the alert delivery (D65) and the hosted-program supervisor, whose
+#     only dial is a loopback health probe of a program Grom itself started
+#     (D126). Server sockets are separate and covered by check 6. A notifier
+#     reaches the network only through the shared transport seam, so it holds no
+#     socket symbol of its own.
 check "outbound client sockets confined to documented features" \
-  bash -c "! grep -rnE '\bSocket\s*\(|HttpURLConnection|openConnection' $MAIN --include='*.kt' | grep -vE '/(agent|ssh|notify)/|superserver/net/|mesh/net/|mesh/android/'"
+  bash -c "! grep -rnE '\bSocket\s*\(|HttpURLConnection|openConnection' $MAIN --include='*.kt' | grep -vE '/(agent|ssh|notify|apps)/|superserver/net/|mesh/net/|mesh/android/'"
 
 # 28. no private key material is committed; keys are generated on the device
 check "no committed private key material" \
@@ -289,7 +291,7 @@ check "the doctor block is three fields and stays out of the exports" \
 #     kept its own literal that nobody bumped. The runtime must therefore report
 #     the SDK constant and carry no numeric literal of its own.
 check "the runtime reports the SDK's API version, not its own literal" \
-  bash -c "grep -q 'override fun apiVersion(): Int = GromClient.API_VERSION' $MAIN/ServerRuntime.kt && ! grep -qE 'override fun apiVersion\(\): Int = [0-9]' $MAIN/ServerRuntime.kt && grep -q 'const val API_VERSION: Int = 12' sdk/src/main/java/app/grom/sdk/GromClient.kt"
+  bash -c "grep -q 'override fun apiVersion(): Int = GromClient.API_VERSION' $MAIN/ServerRuntime.kt && ! grep -qE 'override fun apiVersion\(\): Int = [0-9]' $MAIN/ServerRuntime.kt && grep -q 'const val API_VERSION: Int = 13' sdk/src/main/java/app/grom/sdk/GromClient.kt"
 
 # 49. a phone can hold two Groms (D85). The embedding host must be able to pick
 #     the loopback control port, and a port that is taken must be reported as
@@ -747,6 +749,71 @@ check "a mailbox call proves its own identity, and another node's inbox is not e
 #      and the publish counter is a pure rule.
 check "the phone client signs the existing canonical string and cannot address another inbox" \
   bash -c "grep -q 'class WanRelayClient' sdk/src/main/java/app/grom/sdk/relay/WanRelayClient.kt && grep -q 'GromConnectClient.canonicalString(method, path, body, timestamp, nonce)' sdk/src/main/java/app/grom/sdk/relay/WanRelayClient.kt && grep -q 'require(nodeId == signer.keyId)' sdk/src/main/java/app/grom/sdk/relay/WanRelayClient.kt && grep -q 'x-grom-public-key' sdk/src/main/java/app/grom/sdk/relay/WanRelayClient.kt && grep -q '\"\$MAILBOX_PATH/\$nodeId\"' sdk/src/main/java/app/grom/sdk/relay/WanRelayClient.kt && ! grep -q 'WanRelayClient' $MAIN/ServerRuntime.kt && ! grep -rn '^import android\.' $MAIN/wan --include='*.kt' && grep -q 'object AnnounceSequence' $MAIN/wan/AnnounceSequence.kt && grep -q 'fun next(last: Long, nowMs: Long): Long = maxOf(last + 1, nowMs)' $MAIN/wan/AnnounceSequence.kt && grep -q 'class WanRelayClientTest' sdk/src/test/java/app/grom/sdk/relay/WanRelayClientTest.kt && grep -q 'the client must sign what the relay verifies' sdk/src/test/java/app/grom/sdk/relay/WanRelayClientTest.kt && grep -q 'class AnnounceSequenceTest' engine/src/test/java/app/grom/server/wan/AnnounceSequenceTest.kt"
+
+# 111. A hosted program is a script, never a binary in app storage (D126, D34).
+#      Android denies execve() of app-private files for apps targeting API 29+,
+#      so the manager must launch the packaged native library and pass the
+#      program as an argument. It also must not reach for a shell.
+check "a hosted program runs on the packaged runtime, not on an exec of app storage" \
+  bash -c "test -f $MAIN/apps/AndroidAppManager.kt && grep -q 'AppLauncher.build(runtime, spec, layout, port)' $MAIN/apps/AndroidAppManager.kt && grep -q 'nativeLibraryDir' $MAIN/ServerRuntime.kt && grep -q 'fun appRuntime()' $MAIN/ServerRuntime.kt && grep -q 'private fun isFree(port: Int)' $MAIN/apps/AndroidAppManager.kt && ! grep -rnE 'Runtime\.getRuntime\(\)\.exec|ProcessBuilder\(\"sh\"|/system/bin/sh|\"bash\"' $MAIN/apps --include='*.kt' && ! grep -rnE '\"(npm|yarn|pnpm)\"' $MAIN/apps --include='*.kt'"
+
+# 112. Isolation is constructed, not promised (D126). The environment is built
+#      from scratch, the reserved names are refused by the validator and ignored
+#      again by the layout, the entry cannot leave the program's directory, and
+#      the working directory is that program's own directory.
+check "a hosted program owns its directories, its environment and its entry" \
+  bash -c "grep -q 'val RESERVED_ENV' $MAIN/apps/AppSpec.kt && grep -q 'if (name in AppSpec.RESERVED_ENV)' $MAIN/apps/AppSpec.kt && grep -q 'if (name.startsWith(ENV_PREFIX)) continue' $MAIN/apps/AppLayout.kt && grep -q 'segments.any { it.isEmpty() || it == \".\" || it == \"..\" }' $MAIN/apps/AppSpec.kt && grep -q 'workingDirectory = layout.appDir.absolutePath' $MAIN/apps/AppLauncher.kt && grep -q 'builder.environment().clear()' $MAIN/apps/AndroidAppManager.kt && grep -q 'class AppLayout(val root: File, val id: String)' $MAIN/apps/AppLayout.kt"
+
+# 113. A port is a decision (D126). The automatic range is disjoint from every
+#      port Grom itself binds, an explicit taken port is named rather than
+#      replaced, and an exhausted range refuses instead of wandering outside it.
+check "hosted programs cannot collide with the server's own listeners" \
+  bash -c "grep -q 'val AUTO_RANGE: IntRange = 47200..47299' $MAIN/apps/AppPorts.kt && grep -q 'PORT_RANGE_EXHAUSTED' $MAIN/apps/AppPorts.kt && grep -q 'Choice.Rejected(\"PORT_IN_USE\")' $MAIN/apps/AppPorts.kt && grep -q 'AppPorts.resolve(requested, preferred)' $MAIN/apps/AndroidAppManager.kt && grep -q 'overlap with' engine/src/test/java/app/grom/server/apps/AppPortsTest.kt && grep -q 'AUTO_RANGE: IntRange = 47100..47199' $MAIN/core/ControlPort.kt && grep -q 'AUTO_RANGE: IntRange = 47_003..47_099' $MAIN/core/DataPlanePort.kt"
+
+# 114. Supervision is per program, and a log redacts on the way in (D126). A
+#      clean exit is a finished program, a crash backs off, and enough crashes
+#      quarantine instead of looping. A bearer token cannot reach the buffer.
+check "one broken program quarantines itself, and a token never reaches the log" \
+  bash -c "grep -q 'class AppSupervisor' $MAIN/apps/AppSupervisor.kt && grep -q 'AppDirective.Quarantine(AppCodes.QUARANTINED)' $MAIN/apps/AppSupervisor.kt && grep -q 'A clean exit is a program that finished' $MAIN/apps/AppSupervisor.kt && grep -q 'val SECRET_PATTERNS' $MAIN/apps/AppLogBuffer.kt && grep -q 'val clean = redact(normalise(text))' $MAIN/apps/AppLogBuffer.kt && grep -q 'out = pattern.replace(out)' $MAIN/apps/AppLogBuffer.kt && grep -q 'supervisors.getOrPut(id)' $MAIN/apps/AndroidAppManager.kt && grep -q 'class AppLogBufferTest' engine/src/test/java/app/grom/server/apps/AppLayoutTest.kt && grep -q 'a bearer token never reaches the buffer' engine/src/test/java/app/grom/server/apps/AppLayoutTest.kt"
+
+# 115. The database choice is measured, not assumed (D127). PostgreSQL is a
+#      native server and cannot be exec'd from app storage; the default is
+#      SQLite; PGlite is opt-in and its memory cost is stated where the decision
+#      is made; and the large-NUMERIC trap is written down.
+check "the store is SQLite by default and PGlite is an explained opt-in" \
+  bash -c "test -f docs/APPS.md && grep -q 'AppBackendDecision' $MAIN/apps/AppLayout.kt && grep -B1 'the smallest durable store that needs no daemon' $MAIN/apps/AppLayout.kt | grep -q 'AppBackend.Sqlite' && grep -q 'approxRssMb = 310' $MAIN/apps/AppLayout.kt && grep -q 'approxRssMb = 43' $MAIN/apps/AppLayout.kt && grep -q 'Memory budget is tight\|memory budget is tight' $MAIN/apps/AppLayout.kt && grep -q '1.2345678901234568e+29' docs/APPS.md && grep -q 'execve' docs/APPS.md && grep -q 'PostgreSQL 19.0 (PGlite 0.6.1)' docs/APPS.md && ! grep -q 'org.postgresql' engine/build.gradle.kts"
+
+
+# 116. A secret a program declares is sealed at rest, and a sealed value that
+#      cannot be opened stops the program (D128). The document never holds the
+#      credential; a definition with a secret and no box is refused instead of
+#      written in the clear; and the status names the unreadable key.
+check "a hosted program's secret is sealed, and an unreadable one stops it" \
+  bash -c "grep -q 'mapOf(\"sealed\" to it)' $MAIN/apps/AppRegistry.kt && grep -q 'AppRegistry(File(rootDir, AppRegistry.FILE_NAME), secretBox)' $MAIN/ServerRuntime.kt && grep -q 'AppCodes.SECRET_UNREADABLE' $MAIN/apps/AndroidAppManager.kt && grep -q '\"secretUnreadable\" to registry.unreadableSecrets(spec.id)' $MAIN/apps/AndroidAppManager.kt && grep -q 'val BAD_SECRET_NAME' $MAIN/apps/AppSpec.kt && grep -q 'class AppSecretsTest' engine/src/test/java/app/grom/server/apps/AppSecretsTest.kt && grep -q 'a declared secret is never written in the clear' engine/src/test/java/app/grom/server/apps/AppSecretsTest.kt && ! grep -rnE 'writeText\(.*API_KEY' $MAIN/apps --include='*.kt'"
+
+# 117. Backup is an archive with a checksummed manifest and restore is
+#      all-or-nothing (D129). Every path is checked before it is opened, every
+#      file is verified before anything is written, a symlink is never followed
+#      and overwriting live data needs an explicit `replace`.
+check "a restore verifies everything before it writes anything" \
+  bash -c "grep -q 'fun isSafePath' $MAIN/apps/AppBackup.kt && grep -q 'RESTORE_UNSAFE_PATH' $MAIN/apps/AppBackup.kt && grep -q 'RESTORE_HASH_MISMATCH' $MAIN/apps/AppBackup.kt && grep -q 'RESTORE_NOT_EMPTY' $MAIN/apps/AppBackup.kt && grep -q 'isSymbolicLink' $MAIN/apps/AppBackup.kt && grep -q 'val staging = File(layout.home, \"restore.tmp\")' $MAIN/apps/AppBackup.kt && grep -q 'backupRoot = File(rootDir, \"app-backups\")' $MAIN/ServerRuntime.kt && grep -q 'class AppBackupTest' engine/src/test/java/app/grom/server/apps/AppBackupTest.kt && grep -q 'a manifest that leaves the directory is refused' engine/src/test/java/app/grom/server/apps/AppBackupTest.kt"
+
+# 118. The wake lock exists for running programs and for nothing else (D130).
+#      It is acquired only while a program runs, every window is bounded, it is
+#      released with the last program, and no other class may take one.
+check "the CPU is held awake only while a hosted program runs, and never forever" \
+  bash -c "grep -q 'fun shouldHold(activePrograms: Int): Boolean = activePrograms > 0' $MAIN/apps/AppPowerPolicy.kt && grep -q 'const val MAX_HOLD_MS: Long = 10 \* 60_000L' $MAIN/apps/AppPowerPolicy.kt && grep -q 'acquire(AppPowerPolicy.MAX_HOLD_MS)' $MAIN/service/AppWakeLock.kt && grep -q 'appWakeLock.sync(appManager?.activeCount() ?: 0)' $MAIN/ServerRuntime.kt && grep -q 'runCatching { appWakeLock.release() }' $MAIN/ServerRuntime.kt && grep -q 'WAKE_LOCK' engine/src/main/AndroidManifest.xml && grep -q 'class AppPowerPolicyTest' engine/src/test/java/app/grom/server/apps/AppPowerPolicyTest.kt && test \"\$(grep -rln 'newWakeLock' $MAIN --include='*.kt' | wc -l)\" -eq 1"
+
+# 119. The control surface is in the app, and it is a view rather than a second
+#      implementation (D126). The section reads the published document through
+#      the Binder, sends one exact action, and holds no socket of its own.
+check "hosted programs are managed from the app, through the Binder only" \
+  bash -c "grep -q 'const val KEY_APPS' app/src/main/java/app/grom/server/ui/MenuModel.kt && grep -q 'panel(MenuModel.KEY_APPS)' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'private fun buildAppsSection' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'server.appsActionJson(json)' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'server.appsBackupJson(json)' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'private fun renderApps()' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'object AppsModel' app/src/main/java/app/grom/server/ui/AppsModel.kt && grep -q 'class AppsModelTest' app/src/test/java/app/grom/server/ui/AppsModelTest.kt && ! grep -nE 'HttpURLConnection|\bSocket\s*\(' app/src/main/java/app/grom/server/GromActivity.kt"
+
+# 120. API 13 is the hosted-program surface, and every method on it is gated
+#      exactly like the older ones (D126-D129).
+check "every hosted-program Binder method goes through the signer gate" \
+  bash -c "grep -q 'const val API_VERSION: Int = 13' sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q 'assertEquals(13, GromClient.API_VERSION)' sdk/src/test/java/app/grom/sdk/GromClientContractTest.kt && A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && grep -q 'String appsStatusJson()' \$A && grep -q 'String appsActionJson(String json)' \$A && grep -q 'String appsInstallJson(String json)' \$A && grep -q 'String appsLogsJson(String json)' \$A && grep -q 'String appsBackupJson(String json)' \$A && grep -q 'String appsBackupsJson(String json)' \$A && grep -q 'String appsRestoreJson(String json)' \$A && test \"\$(grep -c 'override fun apps.*Json' $MAIN/service/GromService.kt)\" -eq 7 && test \"\$(grep -A1 'override fun apps.*Json' $MAIN/service/GromService.kt | grep -c 'requireSameSigner()')\" -eq 7"
 
 echo
 TOTAL=$((PASS + FAIL))
