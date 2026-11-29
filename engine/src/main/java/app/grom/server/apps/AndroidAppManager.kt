@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: Apache-2.0
+package app.grom.server.apps
+
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Runs and supervises the operator's Node programs (D126).
+ *
+ * This is the Android-side half; every decision it acts on lives in a pure
+ * object ([AppSpecValidator], [AppPorts], [AppSupervisor], [AppLayout],
+ * [AppLauncher]) so the logic is tested on the JVM and this class only does
+ * what a JVM cannot: spawn processes, read pipes and probe sockets.
+ *
+ * What it does not do is as deliberate as what it does:
+ *  - it never installs packages (there is no `npm` on the device, and the
+ *    server does not reach the network — D16);
+ *  - it never execs anything from app-private storage (Android denies it —
+ *    D34), only the packaged Node binary;
+ *  - it never shares one environment between programs.
+ */
+class AndroidAppManager(
+    private val rootDir: File,
+    private val registry: AppRegistry,
+    private val backupRoot: File,
+    private val runtime: AppLauncher.Runtime,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val logSink: (String) -> Unit = {}
+) {
+
+    private class Running(
+        val process: Process,
+        val readers: List<Thread>,
+        val logBuffer: AppLogBuffer,
+        val logWriter: java.io.Writer?,
+        var relaunchAt: Long = 0L,
+        var lastHealthAt: Long = 0L
+    )
+
+    private val lock = Any()
+    private val running = HashMap<String, Running>()
+    private val supervisors = HashMap<String, AppSupervisor>()
+    private val buffers = HashMap<String, AppLogBuffer>()
+    private val ports = HashMap<String, Int>()
+    private val probe: ScheduledExecutorService = newProbeExecutor()
+    private val stopped = AtomicBoolean(false)
+
+    // ------------------------------------------------------------------ lifecycle
+
+    /** Starts every enabled definition once the server itself is up. */
+    fun startEnabled() {
+        if (runtime.missing() != null) {
+            logSink("apps: runtime missing (${runtime.missing()}); no application started")
+            return
+        }
+        for (spec in registry.specs.filter { it.enabled }) {
+            start(spec.id)
+        }
+    }
+
+    fun start(id: String): Map<String, Any?> = synchronized(lock) {
+        val spec = registry.get(id) ?: return@synchronized error("UNKNOWN_APP", id)
+        if (runtime.missing() != null) return@synchronized error(AppCodes.RUNTIME_MISSING, id)
+        // D128: a program whose sealed secret cannot be opened is not started
+        // with a missing credential — that would look like a program bug later.
+        val unreadable = registry.unreadableSecrets(id)
+        if (unreadable.isNotEmpty()) return@synchronized error(AppCodes.SECRET_UNREADABLE, id)
+        if (running.containsKey(id)) return@synchronized ok(id, "already running")
+
+        val layout = AppLayout(rootDir, id)
+        layout.ensure() ?: return@synchronized error("APP_DIRECTORY_FAILED", id)
+
+        val supervisor = supervisors.getOrPut(id) { AppSupervisor(spec, clock) }
+        if (supervisor.isQuarantined()) {
+            return@synchronized error(AppCodes.QUARANTINED, id)
+        }
+
+        val preferred = ports[id]
+        val requested = (spec.port as? PortMode.Fixed)?.port
+        val choice = AppPorts.resolve(requested, preferred) { candidate -> isFree(candidate) }
+        if (choice !is AppPorts.Choice.Bound) {
+            val code = (choice as AppPorts.Choice.Rejected).code
+            bufferFor(id).append("supervisor: cannot bind $code")
+            return@synchronized error(code, id)
+        }
+        ports[id] = choice.port
+        supervisor.occupyPort(choice.port)
+
+        val directive = supervisor.startRequested()
+        if (directive is AppDirective.Launch) {
+            launchLocked(spec, layout, supervisor)
+        }
+        ok(id, "starting", port = choice.port)
+    }
+
+    fun stop(id: String): Map<String, Any?> = synchronized(lock) {
+        val supervisor = supervisors[id]
+        val entry = running[id]
+        if (supervisor == null && entry == null) return@synchronized error("UNKNOWN_APP", id)
+        supervisor?.stopRequested()
+        entry?.let { terminate(it) }
+        running.remove(id)
+        supervisor?.onStopped()
+        bufferFor(id).append("supervisor: stopped by operator")
+        ok(id, "stopped")
+    }
+
+    fun restart(id: String): Map<String, Any?> {
+        stop(id)
+        return start(id)
+    }
+
+    fun reset(id: String): Map<String, Any?> = synchronized(lock) {
+        supervisors[id]?.reset()
+        buffers[id]?.clear()
+        ok(id, "reset")
+    }
+
+    fun install(spec: AppSpec): SpecResult {
+        val result = registry.upsert(spec)
+        if (result is SpecResult.Ok) {
+            AppLayout(rootDir, spec.id).ensure()
+            bufferFor(spec.id).append("supervisor: definition accepted (${spec.entry})")
+        }
+        return result
+    }
+
+    /**
+     * Copies one program's data (and optionally its code) into a new archive
+     * under [backupRoot] (D129).
+     */
+    fun backup(id: String, includeCode: Boolean = false): Map<String, Any?> = synchronized(lock) {
+        if (registry.get(id) == null) return@synchronized error("UNKNOWN_APP", id)
+        val stamp = clock().toString()
+        val target = File(File(backupRoot, id), stamp)
+        val parent = target.parentFile
+        if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
+            return@synchronized error("BACKUP_DIRECTORY_FAILED", id)
+        }
+        when (val result = AppBackup.backup(AppLayout(rootDir, id), target, clock(), includeCode)) {
+            is AppBackup.Result.Ok -> linkedMapOf(
+                "ok" to true,
+                "id" to id,
+                "name" to stamp,
+                "files" to result.manifest.entries.size,
+                "bytes" to result.bytes
+            )
+            is AppBackup.Result.Refused -> {
+                bufferFor(id).append("backup: ${result.code}")
+                error(result.code, id)
+            }
+        }
+    }
+
+    /** Lists the archives that exist for one program, newest first. */
+    fun backups(id: String): List<Map<String, Any?>> {
+        val dir = File(backupRoot, id)
+        val names = dir.list()?.filter { File(dir, it).isDirectory && it.all(Char::isDigit) }
+            ?: emptyList()
+        return names.sortedDescending().map { name ->
+            val manifest = File(File(dir, name), AppBackup.MANIFEST)
+            linkedMapOf(
+                "name" to name,
+                "bytes" to File(File(dir, name), AppLayout.DATA).walkTopDown()
+                    .filter { it.isFile }
+                    .sumOf { it.length() },
+                "present" to manifest.isFile
+            )
+        }
+    }
+
+    /**
+     * Restores an archive over the program's state. The program is stopped
+     * first: restoring underneath a running process would leave it writing into
+     * files that were replaced.
+     */
+    fun restore(id: String, name: String, replace: Boolean): Map<String, Any?> {
+        if (!name.all(Char::isDigit) || name.isEmpty()) return error("BAD_BACKUP_NAME", id)
+        if (registry.get(id) == null) return error("UNKNOWN_APP", id)
+        val archive = File(File(backupRoot, id), name)
+        stop(id)
+        val result = AppBackup.restore(archive, AppLayout(rootDir, id), replace)
+        return when (result) {
+            is AppBackup.Result.Ok -> {
+                synchronized(lock) {
+                    bufferFor(id).append("restore: ${result.manifest.entries.size} files")
+                }
+                linkedMapOf("ok" to true, "id" to id, "restoredFrom" to name, "bytes" to result.bytes)
+            }
+            is AppBackup.Result.Refused -> {
+                synchronized(lock) { bufferFor(id).append("restore: ${result.code}") }
+                error(result.code, id)
+            }
+        }
+    }
+
+    fun uninstall(id: String): Boolean {
+        stop(id)
+        synchronized(lock) {
+            supervisors.remove(id)
+            buffers.remove(id)
+            ports.remove(id)
+        }
+        val removed = registry.remove(id)
+        if (removed) AppLayout(rootDir, id).wipe()
+        return removed
+    }
+
+    /** How many programs are running right now (D130: the wake-lock reason). */
+    fun activeCount(): Int = synchronized(lock) {
+        running.values.count { it.process.isAlive }
+    }
+
+    /** Called on every supervisor tick; cheap when nothing needs attention. */
+    fun tick(now: Long = clock()) {
+        val work = ArrayList<Pair<AppSpec, AppSupervisor>>()
+        synchronized(lock) {
+            for ((id, entry) in running.entries.toList()) {
+                if (!entry.process.isAlive) {
+                    val supervisor = supervisors[id] ?: continue
+                    val directive = supervisor.onExit(exitCodeOf(entry.process), now)
+                    closeEntry(entry)
+                    running.remove(id)
+                    when (directive) {
+                        is AppDirective.Relaunch -> {
+                            bufferFor(id).append("supervisor: exited; retrying in ${directive.delayMs} ms")
+                            scheduleRelaunch(id, now + directive.delayMs)
+                        }
+                        is AppDirective.Quarantine -> {
+                            bufferFor(id).append("supervisor: quarantined after ${supervisor.crashCount()} crashes")
+                            logSink("apps: $id quarantined")
+                        }
+                        is AppDirective.Halt, is AppDirective.None -> Unit
+                        is AppDirective.Launch -> Unit
+                    }
+                }
+            }
+            for ((id, at) in relaunchDue(now)) {
+                val spec = registry.get(id) ?: continue
+                val supervisor = supervisors[id] ?: continue
+                if (supervisor.state != AppState.BACKOFF) continue
+                if (at > now) continue
+                work.add(spec to supervisor)
+            }
+        }
+        for ((spec, supervisor) in work) {
+            synchronized(lock) {
+                if (supervisor.state != AppState.BACKOFF) return@synchronized
+                if (running.containsKey(spec.id)) return@synchronized
+                val directive = supervisor.startRequested()
+                if (directive is AppDirective.Launch) {
+                    launchLocked(spec, AppLayout(rootDir, spec.id), supervisor)
+                }
+            }
+        }
+        scheduleHealthChecks(now)
+    }
+
+    fun shutdown() {
+        stopped.set(true)
+        synchronized(lock) {
+            for ((id, entry) in running.entries.toList()) {
+                terminate(entry)
+                supervisors[id]?.onStopped()
+            }
+            running.clear()
+            relaunch.clear()
+        }
+        runCatching { probe.shutdownNow() }
+    }
+
+    // --------------------------------------------------------------------- status
+
+    fun status(): Map<String, Any?> {
+        val apps = ArrayList<Map<String, Any?>>(registry.specs.size)
+        synchronized(lock) {
+            for (spec in registry.specs) {
+                val supervisor = supervisors[spec.id]
+                val entry = running[spec.id]
+                apps.add(
+                    linkedMapOf(
+                        "id" to spec.id,
+                        "title" to spec.title,
+                        "entry" to spec.entry,
+                        "enabled" to spec.enabled,
+                        "state" to (supervisor?.state?.name ?: AppState.STOPPED.name),
+                        "health" to (supervisor?.health?.name ?: AppHealth.UNKNOWN.name),
+                        "port" to supervisor?.port,
+                        "pid" to supervisor?.pid,
+                        "restarts" to (supervisor?.restarts ?: 0),
+                        "crashes" to (supervisor?.crashCount() ?: 0),
+                        "lastExitCode" to supervisor?.lastExitCode,
+                        "quarantineReason" to supervisor?.quarantineReason,
+                        "backend" to when (spec.backend) {
+                            is AppBackend.Sqlite -> "sqlite"
+                            is AppBackend.Pglite -> "pglite"
+                            is AppBackend.None -> "none"
+                        },
+                        "alive" to (entry?.process?.isAlive ?: false),
+                        "logLines" to (buffers[spec.id]?.size() ?: 0),
+                        "secretUnreadable" to registry.unreadableSecrets(spec.id),
+                        "backups" to backups(spec.id).size
+                    )
+                )
+            }
+        }
+        val loadError = registry.loadError
+        return linkedMapOf(
+            "count" to apps.size,
+            "runtimePresent" to (runtime.missing() == null),
+            "maxApps" to AppRegistry.MAX_APPS,
+            "portRange" to "${AppPorts.AUTO_RANGE.first}-${AppPorts.AUTO_RANGE.last}",
+            "loadError" to loadError,
+            "apps" to apps
+        )
+    }
+
+    fun logs(id: String, limit: Int): Map<String, Any?> = synchronized(lock) {
+        if (registry.get(id) == null) return@synchronized error("UNKNOWN_APP", id)
+        val entries = bufferFor(id).snapshot(limit.coerceIn(1, AppLogBuffer.DEFAULT_MAX_LINES))
+        linkedMapOf(
+            "id" to id,
+            "lines" to entries.map { mapOf("at" to it.at, "text" to it.text) }
+        )
+    }
+
+    // -------------------------------------------------------------------- internals
+
+    private val relaunch = HashMap<String, Long>()
+
+    private fun relaunchDue(now: Long): List<Pair<String, Long>> =
+        relaunch.entries.toList().map { it.key to it.value }
+
+    private fun scheduleRelaunch(id: String, at: Long) {
+        relaunch[id] = at
+    }
+
+    private fun launchLocked(spec: AppSpec, layout: AppLayout, supervisor: AppSupervisor) {
+        val port = ports[spec.id] ?: return
+        relaunch.remove(spec.id)
+        val launch = runCatching { AppLauncher.build(runtime, spec, layout, port) }.getOrElse { e ->
+            bufferFor(spec.id).append("supervisor: cannot build launch (${e.javaClass.simpleName})")
+            supervisor.onExit(-1, clock())
+            return
+        }
+        val builder = ProcessBuilder(launch.argv)
+        builder.directory(File(launch.workingDirectory))
+        builder.environment().clear()
+        builder.environment().putAll(launch.environment)
+        builder.redirectErrorStream(true)
+
+        val process = runCatching { builder.start() }.getOrElse { e ->
+            bufferFor(spec.id).append("supervisor: cannot start (${e.javaClass.simpleName})")
+            val directive = supervisor.onExit(-1, clock())
+            if (directive is AppDirective.Relaunch) scheduleRelaunch(spec.id, clock() + directive.delayMs)
+            return
+        }
+
+        val buffer = bufferFor(spec.id)
+        val writer = runCatching {
+            OutputStreamWriter(java.io.FileOutputStream(layout.logFile(), true), Charsets.UTF_8)
+        }.getOrNull()
+        val reader = pump(process, spec.id, buffer, writer)
+        supervisors[spec.id] = supervisor
+        running[spec.id] = Running(process, listOf(reader), buffer, writer)
+        supervisor.onLaunched(pid(process), clock())
+        buffer.append("supervisor: started (${launch.argv.size - 1} arguments, port $port)")
+        logSink("apps: ${spec.id} started on 127.0.0.1:$port")
+    }
+
+    private fun pump(
+        process: Process,
+        id: String,
+        buffer: AppLogBuffer,
+        writer: java.io.Writer?
+    ): Thread = Thread({
+        try {
+            BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    val clean = AppLogBuffer.normalise(line)
+                    buffer.append(clean)
+                    runCatching { writer?.write(clean + "\n") }
+                    line = reader.readLine()
+                }
+            }
+        } catch (_: Exception) {
+            // pipe closed during shutdown
+        }
+    }, "grom-app-$id").apply {
+        isDaemon = true
+        start()
+    }
+
+    private fun terminate(entry: Running) {
+        runCatching { entry.process.destroy() }
+        val deadline = System.currentTimeMillis() + STOP_GRACE_MS
+        while (entry.process.isAlive && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+        }
+        if (entry.process.isAlive) runCatching { entry.process.destroyForcibly() }
+        closeEntry(entry)
+    }
+
+    private fun closeEntry(entry: Running) {
+        runCatching { entry.logWriter?.flush() }
+        runCatching { entry.logWriter?.close() }
+        entry.readers.forEach { it.interrupt() }
+    }
+
+    private fun bufferFor(id: String): AppLogBuffer =
+        buffers.getOrPut(id) { AppLogBuffer() }
+
+    private fun isFree(port: Int): Boolean = try {
+        ServerSocket().use { socket ->
+            socket.reuseAddress = false
+            socket.bind(InetSocketAddress("127.0.0.1", port))
+            true
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun pid(process: Process): Long? = runCatching {
+        val field = process.javaClass.getMethod("pid")
+        (field.invoke(process) as? Long)
+    }.getOrNull()
+
+    private fun exitCodeOf(process: Process): Int? =
+        runCatching { process.exitValue() }.getOrNull()
+
+    private fun newProbeExecutor(): ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "grom-apps-probe").apply { isDaemon = true }
+        }
+
+    /**
+     * Health is probed off the supervisor thread: a program that accepts a
+     * connection and never answers must not be able to stall every other
+     * program's supervision.
+     */
+    private fun scheduleHealthChecks(now: Long) {
+        val due = ArrayList<Pair<AppSpec, Int>>()
+        synchronized(lock) {
+            for ((id, entry) in running) {
+                val spec = registry.get(id) ?: continue
+                val supervisor = supervisors[id] ?: continue
+                if (supervisor.state != AppState.RUNNING) continue
+                if (now - entry.lastHealthAt < spec.restart.healthIntervalMs) continue
+                entry.lastHealthAt = now
+                due.add(spec to (ports[id] ?: continue))
+            }
+        }
+        for ((spec, port) in due) {
+            runCatching {
+                probe.execute { probeOnce(spec, port) }
+            }
+        }
+    }
+
+    private fun probeOnce(spec: AppSpec, port: Int) {
+        if (stopped.get()) return
+        val up = httpProbe(port, spec.healthPath, spec.restart.healthTimeoutMs)
+        val directive = synchronized(lock) {
+            val supervisor = supervisors[spec.id] ?: return
+            if (supervisor.state != AppState.RUNNING) return
+            bufferFor(spec.id).append(
+                if (up) "health: up" else "health: no answer on 127.0.0.1:$port${spec.healthPath}"
+            )
+            supervisor.onHealth(up, clock())
+        }
+        when (directive) {
+            is AppDirective.Relaunch -> synchronized(lock) {
+                running[spec.id]?.let { terminate(it) }
+                running.remove(spec.id)
+                scheduleRelaunch(spec.id, clock() + directive.delayMs)
+            }
+            is AppDirective.Quarantine -> synchronized(lock) {
+                running[spec.id]?.let { terminate(it) }
+                running.remove(spec.id)
+                bufferFor(spec.id).append("supervisor: quarantined (health)")
+            }
+            is AppDirective.Halt -> synchronized(lock) {
+                running[spec.id]?.let { terminate(it) }
+                running.remove(spec.id)
+            }
+            else -> Unit
+        }
+    }
+
+    /** A plain HTTP/1.1 GET with a hard timeout; any answer proves the port lives. */
+    private fun httpProbe(port: Int, path: String, timeoutMs: Long): Boolean = try {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress("127.0.0.1", port), timeoutMs.toInt())
+            socket.soTimeout = timeoutMs.toInt()
+            val request = "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            socket.getOutputStream().write(request.toByteArray(Charsets.US_ASCII))
+            socket.getOutputStream().flush()
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
+            val status = reader.readLine() ?: return false
+            val code = status.split(' ').getOrNull(1)?.toIntOrNull() ?: return false
+            code in 200..499
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun ok(id: String, state: String, port: Int? = null): Map<String, Any?> =
+        linkedMapOf("ok" to true, "id" to id, "state" to state, "port" to port)
+
+    private fun error(code: String, id: String): Map<String, Any?> =
+        linkedMapOf("ok" to false, "id" to id, "code" to code)
+
+    companion object {
+        const val STOP_GRACE_MS: Long = 2_000
+    }
+}

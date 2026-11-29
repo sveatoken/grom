@@ -41,6 +41,14 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Hosted programs (D130). A partial wake lock is held only while at least
+         one program the operator installed is running, is bounded by an explicit
+         timeout and is renewed on each supervisor tick, so a bug can let it
+         expire but can never keep it forever. Without it a program doing work
+         with the screen off is throttled; with it held for the whole server it
+         would drain a battery for a server that has nothing hosted. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <application>
         <!--
           Embedded default (D55): the service is private to the host application
