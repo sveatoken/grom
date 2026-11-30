@@ -2811,3 +2811,36 @@ dialog is a trap); and per-role rewording of the shared entries (`update`,
 not the words).
 
 *Enforced by:* `GuideModelTest`, `MenuModelTest`, `tools/test-policy` #121–#123.
+
+## D132 — the menu scrolls, because a row that is clipped is a row that does not exist
+**ACCEPTED.** D131 added a fifteenth row to the header menu. The menu was built
+as a plain vertical `LinearLayout` inside a `WRAP_CONTENT` dialog, with no
+scroll container. Fifteen rows at roughly 60dp are about 900dp, and the dialog
+padding and close button add more; a phone window is commonly 700–900dp. The
+window manager does not shrink that content — it clips it. The rows below the
+cut line (`Update`, the invite card, "How Grom works" and the legend itself)
+were still in the source, still in the APK, and could not be tapped.
+
+That is the worst shape a UI defect can take: nothing is missing from the build,
+no test fails, and the screen looks complete while a third of the menu is gone.
+The operator's report — "the guide is not there, there is no update option" —
+was accurate about the screen and wrong about the APK.
+
+The menu is now wrapped in a `ScrollView`, and the window height is measured
+once and capped at 86% of the screen. Below the cap the list does not scroll
+and looks exactly as before; above it the bottom rows are reached by scrolling.
+The cap is measured rather than fixed so a four-row `peripheral26` menu stays a
+small dialog instead of becoming a full-height one.
+
+This is a layout fact, so no JVM test can see it; the guard is policy #126,
+scoped to `showMenu` on purpose. A file-wide grep for `ScrollView` would pass on
+`showSection`, which has had one all along, and would miss the regression
+entirely.
+
+*Deliberately not done:* grouping rows into collapsible sections (a second
+navigation model for a list that is now scrollable); a fixed row height (the
+two-line rows are what make the names readable); and moving `Update` to the top
+(the order is a product decision, D68/D69 — reachability, not rank, was the
+defect).
+
+*Enforced by:* `tools/test-policy` #126.

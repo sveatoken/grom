@@ -549,17 +549,48 @@ class GromActivity : Activity() {
             }
         )
 
+        // The menu is now taller than many phone screens (D132). A plain
+        // LinearLayout in a WRAP_CONTENT dialog is clipped by the window, so the
+        // rows at the bottom — updates, the invite card, the two explanations —
+        // become unreachable without any visual hint. Scroll, and cap the height
+        // at 86% of the screen, so every row can always be reached.
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(
+                cardView,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(24), dp(20), dp(24))
+            addView(
+                scroll,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
         }
-        root.addView(cardView)
         dialog.setContentView(root)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.show()
+        // Measure the full menu once, then give the window the smaller of that
+        // and the cap. Below the cap the ScrollView never scrolls; above it the
+        // bottom rows are reached by scrolling instead of being cut off.
+        val availableWidth = resources.displayMetrics.widthPixels - dp(40)
+        cardView.measure(
+            View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val maxHeight = (resources.displayMetrics.heightPixels * 0.86f).toInt()
+        val contentHeight = cardView.measuredHeight + dp(48)
         dialog.window?.setLayout(
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.WRAP_CONTENT
+            minOf(contentHeight, maxHeight)
         )
     }
 

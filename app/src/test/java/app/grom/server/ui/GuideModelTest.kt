@@ -123,7 +123,7 @@ class GuideModelTest {
             .findAll(xml!!)
             .map { it.groupValues[1] }
             .toSet()
-        val referenced = guideReferences(xml)
+        val referenced = guideReferences()
         assertTrue("no guide references found at all", referenced.isNotEmpty())
         for (name in referenced) {
             assertTrue("missing string: $name", defined.contains(name))
@@ -141,7 +141,7 @@ class GuideModelTest {
             .findAll(xml!!)
             .map { it.groupValues[1] }
             .toSet()
-        assertEquals(definedGuide, guideReferences(xml))
+        assertEquals(definedGuide, guideReferences())
     }
 
     @Test
@@ -187,7 +187,7 @@ class GuideModelTest {
      * The `guide_` names the model actually points at. Read from the source so
      * the check cannot be satisfied by editing a list in the test itself.
      */
-    private fun guideReferences(xml: String): Set<String> {
+    private fun guideReferences(): Set<String> {
         val source = listOf(
             File("src/main/java/app/grom/server/ui/GuideModel.kt"),
             File("app/src/main/java/app/grom/server/ui/GuideModel.kt")

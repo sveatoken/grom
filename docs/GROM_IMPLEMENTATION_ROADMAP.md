@@ -41,7 +41,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.29.0` (versionCode 31). The fifteen gates in `tools/run-gates`
+Current version: `0.30.0` (versionCode 32). The fifteen gates in `tools/run-gates`
 are the baseline; every phase below adds tests, not gates that replace them.
 
 **The next concrete action** is T-16/T-17 (the gateway and the app routes), because

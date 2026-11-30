@@ -853,6 +853,16 @@ check "the legend is static text: no Binder, no status, no android import" \
 check "no format string is fetched without its arguments" \
   bash -c 'FMT=$(grep -oE "<string name=\"[A-Za-z0-9_]+\"[^>]*>[^<]*[%][0-9]+[$][sd]" app/src/main/res/values/strings.xml | sed -E "s/.*name=\"([^\"]+)\".*/\1/" | sort -u) && test -n "$FMT" && BAD=0 && for n in $FMT; do if grep -rq "getString(R\.string\.$n)" app/src/main/java --include="*.kt"; then echo "  format string fetched without args: $n" >&2; BAD=1; fi; done; test "$BAD" -eq 0'
 
+# 126. The dropdown menu is taller than a phone screen, so it must scroll
+#      (D132). Fifteen rows at ~60dp are ~900dp; a WRAP_CONTENT dialog is
+#      clipped by the window, and the clipped rows cannot be reached at all —
+#      they just are not there. That is how Update, the two explanations and
+#      the invite card disappeared on a small screen while the source still
+#      contained them. The guard is function-scoped on purpose: `showSection`
+#      already has a ScrollView, and a file-wide grep would pass on that alone.
+check "the dropdown menu scrolls and is height-capped, so the last rows stay reachable" \
+  bash -c 'M=app/src/main/java/app/grom/server/GromActivity.kt && B=$(awk "/private fun showMenu/{f=1} f{print} f&&/^    }/{exit}" "$M") && printf "%s" "$B" | grep -q "ScrollView(this)" && printf "%s" "$B" | grep -q "isFillViewport = true" && printf "%s" "$B" | grep -q "cardView.measure(" && printf "%s" "$B" | grep -q "minOf(contentHeight, maxHeight)"'
+
 echo
 TOTAL=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ]; then
