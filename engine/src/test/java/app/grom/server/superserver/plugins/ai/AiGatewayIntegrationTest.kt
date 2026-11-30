@@ -16,7 +16,6 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.util.Base64
 import kotlin.concurrent.thread
 
 /**
@@ -291,7 +290,4 @@ class AiGatewayIntegrationTest {
                 }"
         }
     }
-
-    @Suppress("unused")
-    private fun decodeBase64(value: String): ByteArray = Base64.getDecoder().decode(value)
 }

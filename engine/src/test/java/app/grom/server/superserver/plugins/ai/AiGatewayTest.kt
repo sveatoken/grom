@@ -7,13 +7,11 @@ import app.grom.server.store.SecretBox
 import app.grom.server.superserver.AiAnswer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
-import java.io.File
 
 /**
  * The gateway against a fake network (D94).
