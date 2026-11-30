@@ -14,14 +14,21 @@ import app.grom.server.R
  * The order here is the order on screen and it is a product decision, not a
  * refactor: the things that cost money or break silently (a tunnel, a backend,
  * the apps that are actually served) come first; maintenance, updates, the
- * invite card and finally the explanation come last. The invite card and the
- * "How Grom works" text are informational, so they sit at the very bottom of
- * the menu and the page holds nothing but the server itself (D69).
+ * invite card and finally the two explanations come last. The invite card,
+ * "How Grom works" and "How each option works" are informational, so they sit at
+ * the very bottom of the menu and the page holds nothing but the server itself
+ * (D69).
+ *
+ * The last row is the legend (D131): "How each option works" opens one card per
+ * entry in this very list, and it is built *from* this list so the two cannot
+ * disagree. It sits below "How Grom works" because it is the narrower question —
+ * that one explains the product, this one explains the row you are looking at.
  *
  * `peripheral26` never binds a socket and has no server to lose, so it gets the
- * update entry plus the two informational ones — the invite card and the explanation exist
- * in that build too. Promising sections it does not have would be the same
- * kind of lie the "How Grom works" text exists to avoid (D62).
+ * update entry plus the three informational ones — the invite card, the
+ * explanation and the legend exist in that build too. Promising sections it
+ * does not have would be the same kind of lie the "How Grom works" text exists
+ * to avoid (D62).
  *
  * Pure Kotlin, no `android.*`, no state: [MenuModelTest] can assert the order,
  * the keys and that every entry points at a real string (D30).
@@ -50,21 +57,23 @@ object MenuModel {
     const val KEY_UPDATE: String = "update"
     const val KEY_INVITE: String = "invite"
     const val KEY_HELP: String = "help"
+    const val KEY_GUIDE: String = "guide"
 
     /**
      * Ordered by what breaks first if it is ignored: the link to the outside,
      * the chain settings other software reads, the AI gateway other apps spend
      * through, the apps being served, the alerts, the public surface,
      * supervision, the Doctor that explains a phone which keeps stopping the
-     * server, updates, and finally the two informational entries (invite, then
-     * the explanation).
+     * server, updates, and finally the three informational entries (invite, the
+     * explanation, and the per-row legend).
      */
     fun entries(serverRole: Boolean): List<MenuEntry> {
         if (!serverRole) {
             return listOf(
                 MenuEntry(KEY_UPDATE, R.string.ui_update, R.string.menu_update_sub),
                 MenuEntry(KEY_INVITE, R.string.invite_label, R.string.menu_invite_sub),
-                MenuEntry(KEY_HELP, R.string.ui_help, R.string.menu_help_sub)
+                MenuEntry(KEY_HELP, R.string.ui_help, R.string.menu_help_sub),
+                MenuEntry(KEY_GUIDE, R.string.ui_guide, R.string.menu_guide_sub)
             )
         }
         return listOf(
@@ -81,7 +90,8 @@ object MenuModel {
             MenuEntry(KEY_DOCTOR, R.string.ui_doctor, R.string.menu_doctor_sub),
             MenuEntry(KEY_UPDATE, R.string.ui_update, R.string.menu_update_sub),
             MenuEntry(KEY_INVITE, R.string.invite_label, R.string.menu_invite_sub),
-            MenuEntry(KEY_HELP, R.string.ui_help, R.string.menu_help_sub)
+            MenuEntry(KEY_HELP, R.string.ui_help, R.string.menu_help_sub),
+            MenuEntry(KEY_GUIDE, R.string.ui_guide, R.string.menu_guide_sub)
         )
     }
 
@@ -104,6 +114,7 @@ object MenuModel {
         KEY_UPDATE -> R.string.ui_update
         KEY_INVITE -> R.string.invite_label
         KEY_HELP -> R.string.ui_help
+        KEY_GUIDE -> R.string.ui_guide
         else -> null
     }
 }

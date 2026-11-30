@@ -38,24 +38,38 @@ class MenuModelTest {
                 MenuModel.KEY_DOCTOR,
                 MenuModel.KEY_UPDATE,
                 MenuModel.KEY_INVITE,
-                MenuModel.KEY_HELP
+                MenuModel.KEY_HELP,
+                MenuModel.KEY_GUIDE
             ),
             MenuModel.entries(serverRole = true).map { it.key }
         )
     }
 
     @Test
-    fun `a role without a server only offers update, invite and help`() {
+    fun `a role without a server only offers update, invite, help and the legend`() {
         // peripheral26 never binds a socket and has no tunnel, projects or
         // alerts; listing them would open empty dialogs and promise features
-        // that this build does not have. The invite card and the explanation do
-        // exist there, so they stay (D69).
+        // that this build does not have. The invite card, the explanation and
+        // the legend do exist there, so they stay (D69, D131).
         assertEquals(
-            listOf(MenuModel.KEY_UPDATE, MenuModel.KEY_INVITE, MenuModel.KEY_HELP),
+            listOf(
+                MenuModel.KEY_UPDATE,
+                MenuModel.KEY_INVITE,
+                MenuModel.KEY_HELP,
+                MenuModel.KEY_GUIDE
+            ),
             MenuModel.entries(serverRole = false).map { it.key }
         )
         val full = MenuModel.entries(serverRole = true)
-        assertEquals(full.takeLast(3), MenuModel.entries(serverRole = false))
+        assertEquals(full.takeLast(4), MenuModel.entries(serverRole = false))
+    }
+
+    @Test
+    fun `the legend is the last row, so it explains everything above it`() {
+        // "How each option works" is only useful after the reader has seen the
+        // rows it describes; anything below it would be a section it forgot.
+        assertEquals(MenuModel.KEY_GUIDE, MenuModel.entries(serverRole = true).last().key)
+        assertEquals(MenuModel.KEY_GUIDE, MenuModel.entries(serverRole = false).last().key)
     }
 
     @Test
@@ -89,7 +103,8 @@ class MenuModelTest {
             "ui_menu", "ui_menu_sections", "ui_close",
             "menu_ssh_sub", "menu_fleet_sub", "menu_nostr_sub", "menu_projects_sub",
             "menu_alerts_sub", "menu_access_sub", "menu_runtime_sub",
-            "menu_doctor_sub", "menu_update_sub", "menu_invite_sub", "menu_help_sub"
+            "menu_doctor_sub", "menu_update_sub", "menu_invite_sub", "menu_help_sub",
+            "ui_guide", "menu_guide_sub"
         ).forEach { name ->
             assertTrue("missing string: $name", names.contains(name))
         }
@@ -110,6 +125,7 @@ class MenuModelTest {
         assertEquals(R.string.ui_update, MenuModel.titleFor(MenuModel.KEY_UPDATE))
         assertEquals(R.string.invite_label, MenuModel.titleFor(MenuModel.KEY_INVITE))
         assertEquals(R.string.ui_help, MenuModel.titleFor(MenuModel.KEY_HELP))
+        assertEquals(R.string.ui_guide, MenuModel.titleFor(MenuModel.KEY_GUIDE))
     }
 
     private fun stringsXml(): String? {

@@ -60,6 +60,7 @@ import app.grom.server.ui.DoctorModel
 import app.grom.server.ui.FactsRow
 import app.grom.server.ui.FleetModel
 import app.grom.server.ui.GromTheme
+import app.grom.server.ui.GuideModel
 import app.grom.server.ui.HelpModel
 import app.grom.server.ui.Lamp
 import app.grom.server.ui.MenuEntry
@@ -487,6 +488,7 @@ class GromActivity : Activity() {
         panel(MenuModel.KEY_UPDATE) { buildUpdateSection(it) }
         panel(MenuModel.KEY_INVITE) { buildInviteSection(it) }
         panel(MenuModel.KEY_HELP) { buildHelpSection(it) }
+        panel(MenuModel.KEY_GUIDE) { buildGuideSection(it) }
         if (!BuildConfig.GROMSERVER) return
         panel(MenuModel.KEY_APPS) { buildAppsSection(it) }
         panel(MenuModel.KEY_RUNTIME) { buildRuntimeSection(it) }
@@ -674,6 +676,40 @@ class GromActivity : Activity() {
         }
         body.addView(gap(14))
         body.addView(text(getString(HelpModel.footnoteRes()), 11f, palette.muted))
+    }
+
+    /**
+     * The menu legend (D131): one card per row of the dropdown, in menu order.
+     *
+     * The order and the set come from [GuideModel], which derives them from the
+     * menu itself — so this renderer never has to know how many sections exist.
+     * Each card answers the same three questions in the same order, which is what
+     * makes it readable: what it is, when to reach for it, what you get.
+     */
+    private fun buildGuideSection(body: LinearLayout) {
+        for ((index, entry) in GuideModel.entries(BuildConfig.GROMSERVER).withIndex()) {
+            if (index > 0) {
+                body.addView(gap(14))
+                body.addView(divider(palette))
+                body.addView(gap(14))
+            }
+            body.addView(
+                text(getString(entry.headingRes), 14f, palette.onSurface, Typeface.BOLD)
+            )
+            guidePart(body, GuideModel.whatLabelRes(), entry.whatRes)
+            guidePart(body, GuideModel.whenLabelRes(), entry.whenRes)
+            guidePart(body, GuideModel.gainLabelRes(), entry.gainRes)
+        }
+        body.addView(gap(16))
+        body.addView(text(getString(GuideModel.footnoteRes()), 11f, palette.muted))
+    }
+
+    /** One labelled paragraph of a guide card. */
+    private fun guidePart(body: LinearLayout, labelRes: Int, valueRes: Int) {
+        body.addView(gap(8))
+        body.addView(text(getString(labelRes), 11f, palette.muted, Typeface.BOLD))
+        body.addView(gap(2))
+        body.addView(text(getString(valueRes), 12f, palette.onSurface))
     }
 
     private fun buildRuntimeSection(body: LinearLayout) {
@@ -2278,7 +2314,9 @@ class GromActivity : Activity() {
                 Thread {
                     val result = runCatching {
                         val api = client.server
-                            ?: throw IllegalStateException(getString(R.string.toast_not_bound))
+                            ?: throw IllegalStateException(
+                                getString(R.string.toast_not_bound, getString(R.string.ui_mesh))
+                            )
                         api.peerRemove(server.nodeId)
                     }
                     handler.post {
