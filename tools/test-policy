@@ -815,6 +815,44 @@ check "hosted programs are managed from the app, through the Binder only" \
 check "every hosted-program Binder method goes through the signer gate" \
   bash -c "grep -q 'const val API_VERSION: Int = 13' sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q 'assertEquals(13, GromClient.API_VERSION)' sdk/src/test/java/app/grom/sdk/GromClientContractTest.kt && A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && grep -q 'String appsStatusJson()' \$A && grep -q 'String appsActionJson(String json)' \$A && grep -q 'String appsInstallJson(String json)' \$A && grep -q 'String appsLogsJson(String json)' \$A && grep -q 'String appsBackupJson(String json)' \$A && grep -q 'String appsBackupsJson(String json)' \$A && grep -q 'String appsRestoreJson(String json)' \$A && test \"\$(grep -c 'override fun apps.*Json' $MAIN/service/GromService.kt)\" -eq 7 && test \"\$(grep -A1 'override fun apps.*Json' $MAIN/service/GromService.kt | grep -c 'requireSameSigner()')\" -eq 7"
 
+# 121. The menu legend is derived from the menu, not maintained beside it
+#      (D131). A legend written as a second list drifts the first time a
+#      section is added, and the drift is invisible: the screen still looks
+#      complete. `GuideModel` therefore maps every `MenuModel` key, reuses the
+#      menu's own title, and the activity renders that list.
+check "the menu legend is derived from the menu, and rendered from it" \
+  bash -c "G=$APP_MAIN/ui/GuideModel.kt && grep -q 'MenuModel.entries(serverRole).mapNotNull' \$G && grep -q 'headingRes = entry.titleRes' \$G && grep -q 'const val KEY_GUIDE' app/src/main/java/app/grom/server/ui/MenuModel.kt && grep -q 'panel(MenuModel.KEY_GUIDE)' $APP_MAIN/GromActivity.kt && grep -q 'private fun buildGuideSection' $APP_MAIN/GromActivity.kt && grep -q 'GuideModel.entries(BuildConfig.GROMSERVER)' $APP_MAIN/GromActivity.kt && grep -q 'MenuModel.entries(serverRole).map { it.key }' app/src/test/java/app/grom/server/ui/GuideModelTest.kt && grep -q 'GuideModel.entries(serverRole).map { it.key }' app/src/test/java/app/grom/server/ui/GuideModelTest.kt"
+
+# 122. The legend is the last row in both roles (D131). It is only useful after
+#      the reader has seen the rows it describes; anything below it would be a
+#      section it silently forgot. Both lists must place GUIDE right after HELP.
+check "the legend is the last menu row in both roles" \
+  bash -c "test \"\$(grep -A1 'MenuEntry(KEY_HELP' app/src/main/java/app/grom/server/ui/MenuModel.kt | grep -c 'MenuEntry(KEY_GUIDE')\" -eq 2"
+
+# 123. No guide text is orphaned and none referenced is missing (D131). The JVM
+#      test checks the same pair of directions against the XML it can read; this
+#      catches the tree-level case where a `guide_` string survives a rewrite of
+#      the screen and is never rendered again.
+check "every guide string is referenced, and no reference is missing" \
+  bash -c 'R=$(grep -o "R\.string\.guide_[A-Za-z0-9_]*" app/src/main/java/app/grom/server/ui/GuideModel.kt | sed "s/R\.string\.//" | sort -u) && D=$(grep -o "name=\"guide_[A-Za-z0-9_]*\"" app/src/main/res/values/strings.xml | sed "s/name=\"//;s/\"//" | sort -u) && test -n "$R" && test "$R" = "$D"'
+
+# 124. The legend explains and never acts (D131). It is a static text screen: it
+#      must not reach the Binder, a status document, the network or Android, or
+#      it could start claiming that something is currently running.
+check "the legend is static text: no Binder, no status, no android import" \
+  bash -c "! grep -qE 'android\.|IGromServer|Json|statusJson|Socket|HttpURLConnection' $APP_MAIN/ui/GuideModel.kt"
+
+# 125. A format string is never fetched without its arguments. The IPC toast was
+#      `getString(R.string.toast_not_bound)` on a string whose first character
+#      is `%1$s`, so the operator could be shown the placeholder itself — the
+#      exact "unclear message" class this release is cleaning up.
+#
+#      `[$]` rather than `\$`: inside `bash -c '...'` a backslash-escaped dollar
+#      is eaten by the shell and reaches grep as an end-of-line anchor, which
+#      matched nothing at all. Bracket expressions survive both layers.
+check "no format string is fetched without its arguments" \
+  bash -c 'FMT=$(grep -oE "<string name=\"[A-Za-z0-9_]+\"[^>]*>[^<]*[%][0-9]+[$][sd]" app/src/main/res/values/strings.xml | sed -E "s/.*name=\"([^\"]+)\".*/\1/" | sort -u) && test -n "$FMT" && BAD=0 && for n in $FMT; do if grep -rq "getString(R\.string\.$n)" app/src/main/java --include="*.kt"; then echo "  format string fetched without args: $n" >&2; BAD=1; fi; done; test "$BAD" -eq 0'
+
 echo
 TOTAL=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ]; then

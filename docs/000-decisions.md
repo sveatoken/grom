@@ -2769,3 +2769,45 @@ no programs (that is a battery bug with a permission attached).
 
 *Enforced by:* `AppPowerPolicyTest`, `tools/test-policy` #118, `docs/APPS.md`
 §7.
+
+## D131 — The menu explains itself, and the explanation is derived from the menu
+**ACCEPTED.** The header menu is the only way into every section (D68), and it
+grew to fourteen rows whose names are accurate but not self-evident: "External
+servers", "Server network", "Hosted apps" and "Runtime & supervision" all
+describe a similar kind of thing from different angles, and a first-time
+operator has no way to tell which one answers their question. A fifteenth row,
+**"How each option works"**, sits last in the menu and opens one card per row:
+what it does, when to use it, what you get.
+
+The list is **derived from `MenuModel.entries()`**, never written beside it. A
+legend kept as a second list drifts the first time a section is added, and the
+drift is invisible — the screen still looks complete, which is worse than an
+empty one. `GuideModel` maps each menu key to its three paragraphs and returns
+them in menu order; `GuideModelTest` asserts set equality with the menu for
+**both** roles, and the policy gate pins the same shape statically.
+
+The heading is the menu entry's own `titleRes`. Renaming a section cannot leave
+a stale title on the legend, because there is only one title.
+
+Three paragraphs, not one, because they answer different questions: *what*
+distinguishes two similarly-named rows, *when* is the only part that helps
+someone decide, and *what you get* turns an abstract name into an expected
+outcome. Cards are separated by a divider so a reader hunting one row is not
+lost in a wall of text.
+
+The legend explains itself too: it is a row in the same menu, and omitting it
+would leave exactly the gap this screen exists to close.
+
+The text is static and holds no status document, so it can never claim that
+something is currently running — the same rule `HelpModel` follows (D62).
+
+*Deliberately not done:* per-row "?" buttons or long-press tooltips (an
+undiscoverable affordance on a list row, for a dialog that already exists);
+rendering markdown or HTML (the other sections are plain `TextView`s and a
+renderer would add a dependency for no benefit); linking each card to its
+section (the menu is one tap away, and a second navigation path through the same
+dialog is a trap); and per-role rewording of the shared entries (`update`,
+`invite`, `help` mean the same thing in both builds — the *set* is what differs,
+not the words).
+
+*Enforced by:* `GuideModelTest`, `MenuModelTest`, `tools/test-policy` #121–#123.

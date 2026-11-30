@@ -440,15 +440,23 @@ Working example: `examples/connect` (compiled and tested in the gates).
 
 The page holds only the server: the status headline with **Start/Stop** and the
 **Now serving** card with its measured lamps. Everything else — external
-servers, Nostr & Lightning, local projects, alerts, public access, supervision,
-updates, the invite card and this explanation — opens from the **Menu** button
-in the top right, next to the theme switch, in that order.
+servers, paired devices, the server network, Nostr & Lightning, the AI gateway,
+local projects, hosted programs, alerts, public access, supervision, the Doctor,
+updates, the invite card, this explanation and the per-option legend — opens
+from the **Menu** button in the top right, next to the theme switch, in that
+order.
 
-"How Grom works" is the last entry in that menu. It explains in plain language
-what Grom does, why most people need no rented server, when an external SSH
-server helps, what the Nostr/Lightning and local-project rows mean, how the
-Telegram alerts work, and — last — what Grom cannot do when the phone is off or
-offline. It is static, reports no state, and cannot claim anything is running.
+"How Grom works" explains in plain language what Grom does, why most people need
+no rented server, when an external SSH server helps, what the Nostr/Lightning
+and local-project rows mean, how the Telegram alerts work, and — last — what
+Grom cannot do when the phone is off or offline. It is static, reports no state,
+and cannot claim anything is running.
+
+**"How each option works"** is the last entry in that menu, and it answers the
+narrower question: one card per row, in the order the menu shows them, each with
+*what it does*, *when to use it* and *what you get*. The cards are generated from
+the menu itself, so a section cannot appear there without an explanation. It is
+a legend, not a control: tapping it changes nothing.
 
 ## Telegram alerts
 
