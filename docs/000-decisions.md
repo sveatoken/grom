@@ -2460,8 +2460,15 @@ message, a key, or a password.
 **2. A punch is signalling only.** `PunchSignal` is `OFFER → ANSWER → CONFIRM`,
 each signed, inside a ±120 s replay window, with a `sessionId` fixed by the
 initiator. The relay's `observed` address is deliberately **outside** the
-signature: only the relay can know it and it must never become an identity. No
-application byte crosses the rendezvous node in a punch.
+signature and must never become an identity. No application byte crosses the
+rendezvous node in a punch.
+
+*Amendment (v0.31.0, D133):* this paragraph said "only the relay can know it".
+The code does not do that: `GromRelay.java` reads `observed` from the request body
+and forwards it, and has no `getRemoteAddress` call, so the field is a claim by
+the sender rather than a measurement. It remains unsigned and untrusted either
+way, which is the property the decision actually protects. Deriving it from the
+socket is listed as open work in `docs/WAN.md` §2.2, not done.
 
 **3. The route is chosen from measurements, and defaults to the relay.**
 `Reachability.decide` claims `DIRECT` only for a public side, `HOLE_PUNCH` only
@@ -2844,3 +2851,78 @@ two-line rows are what make the names readable); and moving `Update` to the top
 defect).
 
 *Enforced by:* `tools/test-policy` #126.
+
+---
+
+## D133 — The gateway is the only route to a hosted program, and it carries no credential
+
+**Status:** accepted and built (`superserver/AppGateway.kt`,
+`superserver/net/LoopbackTransport.kt`, `SuperRouter.kt`, `http/Router.kt`).
+**Supersedes nothing.** Implements master-plan T-16/T-17 and S5-R066. The design
+was already written down in §C.1 and §G.7 of the master plan; this record is the
+decision to build it exactly that way, and the list of what it refuses.
+
+**1. One route, and it is a bridge, not a reverse proxy.** A program binds
+`127.0.0.1:<allocated>`. The world reaches it only through
+`/v1/apps/{id}/proxy/<path>`, which authenticates like every other `/v1` route
+(S5-R010) and then dials the program's own loopback port. The loopback plane gets
+the same bridge at `/grom/v1/apps/{id}/proxy/<path>` so an operator can probe a
+program without publishing anything. Both doors use one implementation: two
+bridges with two rule sets is how a control-plane bypass gets built one refactor
+at a time.
+
+**2. The port comes from the server, never from the request.** The path is a
+path; it is never an authority. `AppPorts` lets an operator pin a program
+anywhere above 1024, which includes 47001 — so the gateway refuses any target in
+the set Grom itself binds (control plane, data plane, LAN beacon, the live
+data-plane port) with `502 PROXY_TARGET_REFUSED` and opens no socket for it.
+Without that check the gateway would be a publicly authenticated path to the
+control plane, and the mistake would be a configuration edit, not an exploit.
+
+**3. Only a live program is dialled.** A program in `BACKOFF` or `QUARANTINED`
+still remembers its port; proxying to it reports a timeout where the truth is "it
+is not running". `AndroidAppManager.runningPort` therefore returns a port only
+while the process `isAlive`, and everything else is `503 APP_NOT_RUNNING`.
+
+**4. Grom's credential does not cross.** `Authorization`, `Cookie`, and every
+`X-Grom-*` are stripped in both directions, and a program's `Set-Cookie` is not
+relayed. The credential that authenticated the request belongs to the server; a
+program that received it could replay an operator session, and a program that
+returned it could hand the key back to a caller. Ordinary end-to-end headers
+(`Accept`, `Content-Type`, …) still pass, so a normal program keeps working.
+
+**5. No upgrade.** An `Upgrade` header is `501 NOT_SUPPORTED` naming
+`websocket`, decided **before** the socket opens (D46). There is no frame
+protocol on either plane, and a bridge that forwards one would be speaking a
+language it cannot bound.
+
+**6. Three grants, because three different decisions.** `apps.read` sees the
+catalogue; `apps.call` reaches one program; `apps.control` starts and stops it.
+`apps.control` is deliberately absent from `PeerScope.PEER_GRANTABLE`: a paired
+device may use a program and may not decide whether it runs, and the approval
+dialog must not be able to offer it. `apps.read` and `apps.call` are grantable,
+because reaching one program is exactly what a paired device is paired for.
+
+**7. A proxied body is bytes, and keeps its type.** `SuperResponse.Raw` exists so
+a program's `Content-Type` and body survive; forcing `application/json` (as
+`SuperResponse.Json` does) would corrupt every image and every HTML page. The
+head is still built by the server, with `Connection: close`, `Cache-Control:
+no-store`, `X-Content-Type-Options: nosniff`, and a header sanitiser that removes
+CR, LF and NUL so a program cannot split a response.
+
+**8. Rollback is not routed, because there is nothing to roll back to.** T-03
+(`apps/ReleaseStore.kt`) is not built, so `/v1/apps/{id}/rollback` is `404` — the
+same answer as any other path that does not exist, rather than a `501` that
+promises a feature.
+
+*Deliberately not done:* a per-program hostname (a name in front of the gateway
+is a separate decision, and the tunnel already solves reachability); connection
+pooling to a program (one socket per request is the whole safety argument);
+forwarding the operator's `Authorization` (see §4); and a UI to publish a program
+(the section shows state, and publishing is not a one-tap action).
+
+*Enforced by:* `GatewayTest` (15 cases over a real loopback program — the
+credential, the upgrade, the Grom port, the traversal path, the body cap, the
+chunked body, the dead port), `AppsRouterTest` (10 cases — the three grants, the
+non-grantable control scope, the absent rollback), and `tools/test-policy`
+#127–#132.

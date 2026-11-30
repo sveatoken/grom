@@ -15,11 +15,13 @@ import java.util.Base64
  * continues to be the existing signed HTTP/JSON, on whatever path the punch
  * opened.
  *
- * [observed] is the address the rendezvous node saw the sender arrive from. It
- * is **not** covered by the signature and is explicitly untrusted: only the
- * relay can know it, and a hostile relay can lie. It is carried so the other
- * side can decide whether a direct path is plausible; it is never the identity
- * of the sender, which is [nodeId] plus the verified key.
+ * [observed] is where a peer says it saw the sender arrive from. It is **not**
+ * covered by the signature and is explicitly untrusted. It is carried in the
+ * request body and forwarded by the rendezvous node (`GromRelay.Punch.parse`)
+ * rather than derived from the socket, so it is a claim by the sender and not a
+ * measurement; a hostile relay can rewrite it, and so can the sender. It is
+ * carried so the other side can decide whether a direct path is plausible; it is
+ * never the identity of the sender, which is [nodeId] plus the verified key.
  */
 data class PunchSignal(
     val nodeId: String,
@@ -29,7 +31,7 @@ data class PunchSignal(
     val kind: Kind,
     /** Where this side believes it can be reached; null when it does not know. */
     val endpoint: WanEndpoint?,
-    /** The relay's observation of the sender. Unsigned and untrusted. */
+    /** Where the sender claims it was seen from. Unsigned and untrusted. */
     val observed: WanEndpoint? = null,
     val createdAtMs: Long,
     val signature: String

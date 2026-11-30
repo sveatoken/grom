@@ -1,4 +1,4 @@
-# Hosted applications and databases (D126–D130)
+# Hosted applications and databases (D126–D133)
 
 Grom was one server. This document is about the other direction: Grom as a
 platform that **runs the operator's own Node programs**, and the database
@@ -259,6 +259,56 @@ The section itself decides nothing. `AppsModel` maps `(state, health)` to a lamp
 and refuses to make "the port is open" look like "it works": a running program
 whose probe failed is red, and one nothing has measured yet is grey. Restore is
 confirmed before it replaces data, and uninstall says what it deletes.
+
+### 5.4a The gateway: the only route to a program (D133, T-16/T-17)
+
+Until this landed a hosted program listened on loopback and **nothing in Grom
+proxied to it**: it could do background work and be reached by other software on
+the phone, but not through the authenticated data plane. That was supervision,
+not serving. It is now `superserver/AppGateway.kt` (the decisions) plus
+`superserver/net/LoopbackTransport.kt` (one socket, one request, one response).
+
+| Method | Path | Grant |
+|---|---|---|
+| `GET` | `/v1/apps` | `apps.read` |
+| `GET` | `/v1/apps/{id}` | `apps.read` |
+| `GET` | `/v1/apps/{id}/logs` | `apps.control` |
+| `POST` | `/v1/apps/{id}/{start,stop,restart,reset}` | `apps.control` |
+| any | `/v1/apps/{id}/proxy/<path>` | `apps.call` |
+| any | `/grom/v1/apps/{id}/proxy/<path>` (loopback, operator) | the bearer token |
+
+`apps.control` is **not** in `PeerScope.PEER_GRANTABLE`: a paired device may use a
+program and may not decide whether it runs. `apps.read` and `apps.call` are, so a
+paired device or an operator key can reach one program without seeing the
+control plane.
+
+What the bridge refuses, and why:
+
+| refusal | code | reason |
+|---|---|---|
+| `Upgrade` header | `501 NOT_SUPPORTED` naming `websocket` | there is no frame protocol on either plane (D46), and the refusal happens **before** a socket opens |
+| a program pinned to 47001/47002/47110 or the live data-plane port | `502 PROXY_TARGET_REFUSED` | `AppPorts` lets an operator pin any port above 1024, so this is the guard that keeps the proxy from becoming a control-plane bypass |
+| a program that is not running | `503 APP_NOT_RUNNING` | a program in `BACKOFF` still remembers a port; dialling it would report a timeout where the truth is "it is not running" |
+| an id that is not `^[a-z][a-z0-9-]{2,47}$` | `404 APP_NOT_FOUND` | an id is a name, never a path |
+| `..`, a backslash, a control character, or a leading `//` in the path | `400 BAD_PROXY_PATH` | the path is forwarded verbatim, and it must still be a path — `//host` reads as an authority |
+| a body over `maxBodyBytes` | `413 PAYLOAD_TOO_LARGE` | checked before connecting |
+| an upstream body over the fixed cap | `502 APP_RESPONSE_TOO_LARGE` | a program cannot exhaust the server's memory through the bridge |
+
+Two headers never cross, in either direction: `Authorization`/`Cookie` (the
+credential that reached the gateway belongs to Grom, and a program must not be
+able to replay it) and every `X-Grom-*`. A `Set-Cookie` from a program is not
+relayed either, because it is scoped to that program's own origin.
+
+The response keeps the program's own `Content-Type` and its bytes — a new
+`SuperResponse.Raw` exists for exactly that, because forcing `application/json`
+on an image is a lie about the bytes. The program's headers are still written
+through a sanitiser that removes CR, LF and NUL, so a program cannot split a
+response head.
+
+**What is still not built:** rollback. It needs `apps/ReleaseStore.kt` (T-03),
+which does not exist, so there is no version to roll back to and the gateway
+routes no such path. There is also no *name* in front of the gateway — publishing
+one program to the world at a hostname is a separate decision.
 
 ## 5.5 Backup, restore, and the wake lock
 

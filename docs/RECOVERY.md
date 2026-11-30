@@ -1,7 +1,15 @@
 # RECOVERY — provenance of this tree
 
-This repository was rebuilt on 2026-08-19 after the original working copy was lost
-in a workspace migration.
+This repository was rebuilt after the original working copy was lost in a
+workspace migration.
+
+> **The date, as two facts rather than one.** The original note said
+> "2026-08-19". The history in this tree begins at `5d2384f`, committed
+> `2026-11-19 18:29:31 +0000`, and every commit in it carries that day's stamp;
+> the GitHub repository's `created_at` is `2026-11-19T18:29:50Z`. This file
+> cannot corroborate 2026-08-19 from anything inside the repository, so it is no
+> longer stated as fact. What matters for reading the history is unchanged: the
+> original commits do not exist here and the tree is a reconstruction.
 
 ## What is known
 

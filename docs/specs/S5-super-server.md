@@ -579,3 +579,41 @@ offered for it.
 
 The re-check MUST be driven by a network callback registered for the lifetime of
 the service, and MUST NOT be a timer.
+
+### S5-R066 — the gateway is the only route to a hosted program (D133)
+
+A hosted program binds `127.0.0.1` on its own allocated port and MUST NOT be
+reachable from another device by any other route. The data plane MUST expose
+`/v1/apps`, `/v1/apps/{id}`, `/v1/apps/{id}/logs`, `/v1/apps/{id}/{start,stop,restart,reset}`
+and `/v1/apps/{id}/proxy/<path>`, and the loopback plane MUST expose
+`/grom/v1/apps/{id}/proxy/<path>` as well, so an operator can probe a program
+without publishing anything.
+
+The proxy MUST:
+
+- authenticate exactly like every other `/v1` route (S5-R010) and demand
+  `apps.call` for a proxied request, `apps.read` for the catalogue and
+  `apps.control` for a lifecycle action;
+- open exactly one loopback socket per request, with `Connection: close`, and
+  MUST NOT pool or reuse a connection;
+- take the target port from the server's own record of a **running** program and
+  never from the request; a program whose process is not alive MUST answer
+  `503 APP_NOT_RUNNING`, and a program id that does not match the id grammar
+  MUST answer `404 APP_NOT_FOUND`;
+- refuse a target port that Grom itself binds (control plane, data plane, LAN
+  beacon) with `502 PROXY_TARGET_REFUSED` and open no socket for it;
+- strip `Connection`, `Transfer-Encoding`, `Upgrade`, `Keep-Alive`, `TE`,
+  `Trailer`, every `Proxy-*`, every `X-Grom-*`, `Authorization` and `Cookie` in
+  both directions, and MUST NOT relay `Set-Cookie`;
+- refuse any request carrying `Upgrade` with `501 NOT_SUPPORTED` naming
+  `websocket` before opening a socket (D46);
+- refuse a path that is not origin-form — no `..` segment, no backslash, no
+  control character, and no leading `//` (which reads as an authority) — with
+  `400 BAD_PROXY_PATH`;
+- apply the configured `maxBodyBytes` before connecting (`413`), and bound the
+  upstream response at a fixed cap (`502 APP_RESPONSE_TOO_LARGE`);
+- keep the program's own `Content-Type` and body bytes, and never force
+  `application/json`.
+
+Rollback MUST NOT be routed while there is no release store: the gateway exposes
+no path that needs a version that does not exist.

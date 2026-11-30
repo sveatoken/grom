@@ -34,20 +34,24 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1V — reaching a phone over the internet, and surviving a kill** | **done (pure)** | `wan/` signed rendezvous claims + `OFFER/ANSWER/CONFIRM` punch signalling + a measurement-based `DIRECT/HOLE_PUNCH/RELAY/NONE` decision (D117); `mailbox/` ciphertext-only envelopes, a deleting file store, and an outbox with dedupe, per-recipient order and ACK/backoff (D118); `sync/` contact book (no in-place key change) and a commutative `StateSync` merge (D119); `telemetry/` `ConnectionState` + a bounded device window, exposed as `reachability`/`telemetry` in `/v1/status` (D120); `store/StoreRecovery` refuses to replace a damaged identity store (D121); `ServerEndpoint` makes local-vs-remote a configuration value (D122); `docs/WAN.md` |
 | **1W — the WAN relay node, and the phone side of it** | **done** | `tools/relay/GromRelay.java` — one JDK 17 program, loopback by default, `--acknowledge-public` for anything else, no Docker/PostgreSQL/systemd (D123); self-certifying mailbox auth (`x-grom-public-key`, key id = hash of the key, nonce remembered after verification, replayed/stale refused) and ciphertext-only stores that delete on ACK and refuse to start empty (D124); `sdk/.../relay/WanRelayClient` on the existing transport/signer/canonical string with an inbox path it cannot point at another node (D125); `AnnounceSequence` makes the publish counter monotone across a clock that moved backwards; `tools/test-relay` (27 checks, real loopback socket) joins `run-gates` and CI |
 | **1X — the menu explains itself, and the explanation is derived from the menu** | **done** | `ui/GuideModel.kt` maps every `MenuModel` key to *what it does / when to use it / what you get*, returns them in menu order and reuses the menu's own title, so the two cannot drift; "How each option works" is the last row in both roles and explains itself; `GuideModelTest` asserts set equality with the menu; the IPC "not bound" text became plain language and its `%1$s` placeholder leak was fixed; D131 |
+| **1Y — the only route to a hosted program** | **done** | `superserver/AppGateway.kt` (decisions) and `superserver/net/LoopbackTransport.kt` (the wire), reached from `SuperRouter.kt` as `/v1/apps/{id}/proxy/*` and from `http/Router.kt` as the operator-only `/grom/v1/apps/{id}/proxy/*`; three separate grants (`apps.read`, `apps.call`, `apps.control`, the last never grantable to a paired device); one loopback socket per request, `Upgrade` refused `501`, Grom's own ports refused `502 PROXY_TARGET_REFUSED`, `Authorization`/`Cookie`/`X-Grom-*` stripped both ways, body and response bounded; `SuperResponse.Raw` keeps a program's own content type; `GatewayTest` (15 cases against a real loopback program) and `AppsRouterTest` (10 cases); S5-R066; D133 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`; beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `apps/ReleaseStore.kt`, `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
-| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the seven `/grom/v1/apps/*` routes, Binder API 13, `Meni → Hosted apps` (D126). Still missing: the **gateway** (T-16/T-17), the release store (T-03) and dependency installation — a hosted program is supervised and can do background work, but is **not reachable through the data plane** |
+| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the seven `/grom/v1/apps/*` routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. Still missing: the release store (T-03), dependency installation, and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
 | **4 — multi-device** | blocked by 3 | `cluster/` — identity/pairing delivered as 1F and the hub as 1G; placement, discovery and a phone-side roster remain |
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.30.0` (versionCode 32). The fifteen gates in `tools/run-gates`
+Current version: `0.31.0` (versionCode 33). The fifteen gates in `tools/run-gates`
 are the baseline; every phase below adds tests, not gates that replace them.
 
-**The next concrete action** is T-16/T-17 (the gateway and the app routes), because
-every other part of 1B/2 is landed and tested and a hosted program still cannot be
-reached through the authenticated data plane. §9 and §10 below record exactly what
-landed, what is deliberately still open, and why.
+**The next concrete action** is **T-03 (`apps/ReleaseStore.kt`)**, because it is
+the one missing piece that blocks three others at once: a deploy transaction
+(T-11), a rollback action (which the gateway deliberately does not route yet), and
+`retention` in the Phase 2 gate. T-16/T-17 landed as phase 1Y: a hosted program is
+now reachable through the authenticated data plane, on a separate grant, and is
+still not publishable without one. §9 and §10 below record exactly what landed,
+what is deliberately still open, and why.
 
 ---
 
@@ -190,45 +194,65 @@ both flavours green, lint 0/0.
 Not closed by this phase: **nothing here has run on a phone.** The SSH tunnel is
 proven against a real SSH implementation on the JVM, not on device hardware.
 
-### Phase 1B — core hardening — **next**
+### Phase 1B — core hardening — **code-complete (runtime half), not closed**
+
+Phase 1B is **not** the next phase: §1 row 1B records it as `done (runtime half)`,
+and the next concrete action named in §1 is T-03. This section used to say
+`next` while the table below named test classes that do not exist in the tree, so
+a reader could believe eight gates were green when four of them were only planned.
+The table below is the state that is real at `0.31.0`, and it names a file only
+when that file is in the tree.
 
 Entry: Phase 1A green. Deliverables: T-01 … T-09.
 
 | gate item | command | pass condition |
 |---|---|---|
-| baseline | `tools/run-gates` | 10/10 |
-| manifest | `AppManifestTest` | every refusal code in §G.3 exercised; one accept |
-| ports | `PortAllocatorTest` | allocate, release, collision, exhaustion, stable reuse |
-| releases | `ReleaseStoreTest` | pointer written last; retention never prunes `previous` |
-| health arithmetic | `HealthGateTest` | pass, flake, timeout, never-up |
-| child process | `ChildProcessTest` | env from scratch, stdin line, 4 KiB line cap, group kill |
-| adapter registry | `AdapterRegistryTest` | duplicate id, API mismatch, permission refusal |
-| scopes | `ScopeTest` | owner/operator/viewer matrix; absent scope denies |
-| status | `StatusDocumentTest` | additive fields only; `api` unchanged |
+| baseline | `tools/run-gates` | **15/15** (the count lives in `tools/run-gates`; §8 lists every step) |
+| manifest | `AppSpecTest` (`apps/AppSpec.kt`, `AppSpecValidator`) | every refusal code in §G.3 exercised; one accept |
+| ports | `AppPortsTest` (`apps/AppPorts.kt`, range `47200..47299`) | allocate, release, collision, exhaustion, stable reuse |
+| health arithmetic | `AppSupervisorTest` (`apps/AppSupervisor.kt`) | pass, flake, timeout, never-up |
+| status | `SuperStatusDocumentTest` (`superserver/SuperRouter.kt`, `status()`) | additive fields only; `api` unchanged |
 | new invariant | `tools/test-policy` (#25) | fails on a seeded adapter reference outside `adapters/` |
+| releases | **not built** — `apps/ReleaseStore.kt` does not exist (T-03) | — |
+| child process | **not built** — `proc/ChildProcess.kt` does not exist (T-05); the agent keeps its own `agent/NodeAgentProcess.kt` | — |
+| adapter registry | **not built** — `adapters/` does not exist (T-06) | — |
+| scopes | **not built** — `auth/Scope.kt` does not exist (T-07); the only scope model is `cluster/PeerRecord.kt` `PeerScope` | — |
 
-Exit: all of the above green. No device item, so 1B can actually close.
+Exit: the five gates that exist are green. 1B **cannot** close while T-03, T-05,
+T-06 and T-07 have no file: the exit criterion is the whole table, not the green
+rows. The old wording ("No device item, so 1B can actually close") described a
+plan as if it were a state.
+
+`HealthGateTest` exists but is **not** the deploy gate it is named after here: it
+tests the agent's `GROM_READY` line (`core/HealthGate.kt`). The deploy health
+arithmetic (T-04) is `AppSupervisor` and is gated by `AppSupervisorTest`.
 
 ### Phase 2 — Application Manager MVP
 
-Entry: 1B closed. Deliverables: T-10 … T-20, T-38.
+Entry: 1B closed. That entry condition is **not met today** (see the Phase 1B
+table: T-03, T-05, T-06 and T-07 have no file). Phase 2 has nevertheless been
+built in parallel, because the tasks that block 1B are not the ones an operator
+needs first. Deliverables: T-10 … T-20, T-38.
 
 | gate item | command | pass condition |
 |---|---|---|
-| baseline | `tools/run-gates` | 10/10 |
-| deploy transaction | `DeployIntegrationTest` | real sockets; failed gate does not move the pointer; a successful one moves it once |
-| local + HTTPS sources | `LocalSourceTest`, `HttpSourceTest` | traversal refused; redirects refused; `http://` refused |
-| Node runtime | `NodeRuntimeTest` | plan equals the current launch contract; agent suite unchanged |
-| static host | `StaticHostTest` | traversal refused; MIME allow-list |
-| gateway | `GatewayTest` | no route to `/grom/v1/*`; no `Upgrade`; no `X-Grom-*` passthrough |
-| app routes | `SuperServerIntegrationTest` (extended) | 401/403/404/405/413/429 unchanged in shape |
-| secrets | `SecretSetTest` | sealed at rest; delivered on stdin; absent from status and logs |
-| retention | `ReleaseStoreTest` | bytes accounted; `previous` preserved |
+| baseline | `tools/run-gates` | **15/15** |
+| gateway | `GatewayTest` (`superserver/AppGateway.kt`) | no route to `/grom/v1/*`; no `Upgrade`; no `X-Grom-*` passthrough; loopback only |
+| app routes | `SuperServerIntegrationTest` (`superserver/SuperRouter.kt`) | 401/403/404/405/413/429 unchanged in shape |
+| supervisor | `AppSupervisorTest` | crash window, backoff, quarantine, health |
+| secrets | `AppSecretsTest` (`apps/AppRegistry.kt`) | sealed at rest; absent from status and logs |
+| backup | `AppBackupTest` | checksummed manifest; all-or-nothing restore |
 | device checklist | §V.5 of the master plan | **cannot be signed without hardware** |
+| deploy transaction | **not built** — `DeployIntegrationTest` and `apps/ReleaseStore.kt` do not exist (T-03, T-11) | — |
+| local + HTTPS sources | **not built** — `apps/source/LocalSource.kt` and `apps/source/HttpSource.kt` do not exist (T-12, T-13) | — |
+| Node runtime adapter | **not built** — `apps/runtime/NodeRuntime.kt` does not exist (T-14); the launch contract is `apps/AppLauncher.kt` | — |
+| static host | **not built** — `apps/StaticHost.kt` does not exist (T-15) | — |
+| retention | **not built** — `apps/ReleaseStore.kt` does not exist | — |
 
-Exit: code-complete when the tests above are green. **Closed** only when the
-device checklist has been run and recorded in `docs/DEVICES.md`. Until then the
-release notes say `unverified on hardware`.
+Exit: **closed** only when every row above exists and is green **and** the device
+checklist has been run and recorded in `docs/DEVICES.md`. Until then the release
+notes say `unverified on hardware`, and this phase is `code-complete (runtime
+half)` — which is what §1 says.
 
 ### Phase 3 — runtimes and adapters
 
@@ -236,7 +260,7 @@ Entry: Phase 2 code-complete. Deliverables: T-21 … T-26.
 
 | gate item | command | pass condition |
 |---|---|---|
-| baseline | `tools/run-gates` | 10/10 |
+| baseline | `tools/run-gates` | 15/15 |
 | binary runtime | `BinaryRuntimeTest` + device smoke | the mechanism works on hardware, or the adapter is withdrawn |
 | python spike | written result in `docs/RUNTIME.md` | either a runnable bionic CPython with `sqlite3` and `ssl`, or `[RESEARCH]` stays and nothing ships |
 | go/rust spike | written result | DNS and TLS roots resolved, or `[RESEARCH]` stays |
@@ -253,7 +277,7 @@ Entry: Phase 3 closed. Deliverables: T-27 … T-33.
 
 | gate item | command | pass condition |
 |---|---|---|
-| baseline | `tools/run-gates` | 10/10 |
+| baseline | `tools/run-gates` | 15/15 |
 | identity | `NodeIdentityTest` | deterministic `nodeId`; seed never leaves sealed storage |
 | pairing | `PairingTest` | no auto-approve; revocation effective on the next request; code single-use and expiring |
 | registry | `NodeRegistryTest` | stale after 45 s, unreachable after 120 s, never shown as live |
@@ -272,7 +296,7 @@ ran long).
 
 | gate item | command | pass condition |
 |---|---|---|
-| baseline | `tools/run-gates` | 10/10 |
+| baseline | `tools/run-gates` | 15/15 |
 | format | `BackupFormatTest` | AEAD, authenticated manifest, path escape refused |
 | round trip | `BackupRoundTripTest` | export → wipe → import → every entry verified |
 | restore report | `RestoreVerificationTest` | a failing app keeps its old directory and is reported |
@@ -287,7 +311,7 @@ Entry: Phase 5 closed. Deliverables: T-39 … T-42.
 
 | gate item | command | pass condition |
 |---|---|---|
-| baseline | `tools/run-gates` | 10/10 on the tagged commit |
+| baseline | `tools/run-gates` | 15/15 on the tagged commit |
 | release | `.github/workflows/release.yml` | both APKs, runtime inside, `apksigner verify` passes |
 | soak | `tools/soak` | 72 h with a written result (memory, restarts, chain integrity) |
 | device matrix | `docs/DEVICES.md` | §K rows replaced with measured ones |
@@ -386,20 +410,28 @@ Parallel work that blocks nothing on the critical path:
 Run, in this order, and paste the result into the phase's entry in this file:
 
 ```bash
-tools/run-gates                                  # 9 baseline gates
+tools/run-gates                                  # 15 baseline gates (below)
 gradle :app:testServer29DebugUnitTest            # + the phase's new tests
 gradle :app:testPeripheral26DebugUnitTest
 tools/test-policy                                # count = the claim in its header
 tools/check-third-party                          # ledger matches the build
 tools/verify-ipc-signing                         # C-008, needs the three APKs
+tools/check-flavours                             # what each role actually bundles (D87)
+tools/check-embed                                # a host APK from an unrelated root (D112)
 tools/test-agent                                 # secrets over stdin, not argv
 tools/test-agent-runtime                         # agent protocol on the real Node
 tools/check-site                                 # the download page stays static
 tools/test-fleet                                 # tools/grom-fleet protocol tests
 tools/test-hub                                   # tools/grom-hub roster tests
+tools/test-relay                                 # the WAN relay over a real loopback socket
 tools/test-provision                             # tools/grom-provision tests (no phone)
 gradle :app:lintServer29Debug :app:lintPeripheral26Debug
 ```
+
+Every command above is a step of `tools/run-gates` itself, in the same order, so
+this list and the script cannot describe two different suites. The count in the
+first line is the number of `step` calls in `tools/run-gates`; it is **15** today
+and the script is the authority, not this file.
 
 Plus, for a phase with a `[DEVICE]` item: the checklist in master plan §V.5,
 recorded in `docs/DEVICES.md` with the device model, Android version and the date.
@@ -957,9 +989,14 @@ bound its control port, reported `running: true`, and never served a byte on
 
 Gate: `tools/run-gates` **14/14**, policy **88/88** (#86–#88), lint 0/0.
 
-Not closed: a host still cannot opt out of the mesh permissions it does not use
-(the `core`/`mesh` split is not built), there are still no instrumentation tests,
-and nothing here was measured on a physical phone (B2).
+Not closed **at the time of this phase**: a host could not opt out of the mesh
+permissions it did not use (the `core`/`mesh` split was not built), there were no
+instrumentation tests, and nothing here was measured on a physical phone (B2).
+
+That first gap is **closed since Phase 1T** (D115): `:engine` carries a `profile`
+flavour dimension, `engine/src/main/AndroidManifest.xml` declares the 7 `core`
+permissions, and `engine/src/mesh/AndroidManifest.xml` adds the 10 radio
+permissions and the two `uses-feature` entries. The other two remain open.
 
 ---
 
@@ -974,21 +1011,30 @@ with backoff, quarantine and health (`AppSupervisor`), a bounded redacting log
 (`AppLogBuffer`), per-program directories and an environment built from scratch
 (`AppLayout`), the launch itself (`AppLauncher`), and the Android half that
 actually spawns, pipes and probes (`AndroidAppManager`). Control surface:
-`GET /grom/v1/apps`, `POST /grom/v1/apps/{action,install,logs}`, behind the
-existing bearer authentication, plus an `apps` block in the status document.
+`GET /grom/v1/apps`, `POST /grom/v1/apps/{action,install,backup,restore}` and
+`GET /grom/v1/apps/logs`, `GET /grom/v1/apps/backups`, behind the existing bearer
+authentication, plus an `apps` block in the status document.
 
-Tasks closed: **T-02, T-04, T-05, T-10, T-11** (runtime half), **T-08/T-26**
-status fields. Measured, not assumed: `docs/APPS.md` §2–§3.
+Tasks closed, each mapped to the class that actually exists:
+
+| task | in the tree as |
+|---|---|
+| T-02 — port allocation | `apps/AppPorts.kt` (`47200..47299`), gated by `AppPortsTest` |
+| T-04 — health arithmetic | `apps/AppSupervisor.kt`, gated by `AppSupervisorTest`; `core/HealthGate.kt` is the agent's `GROM_READY` line, a different thing |
+| T-08 — status fields | the `apps` block from `AndroidAppManager.status()`, gated by `SuperStatusDocumentTest` and `AppsModelTest` |
+| T-10 — supervisor | `apps/AppSupervisor.kt`, gated by `AppSupervisorTest` |
+| T-11 — manager (runtime half) | `apps/AndroidAppManager.kt`; install exists, the **deploy transaction** does not |
+| T-26 — runtime capability in status | `runtimePresent` in the status block |
+| T-05 — child process | **not closed**: `proc/ChildProcess.kt` does not exist; `agent/NodeAgentProcess.kt` and `AndroidAppManager` each keep their own spawn/pump code |
 
 **Not landed, in dependency order.**
 
 | Task | Why it is next, and what is missing |
 |---|---|
-| T-16, T-17 — gateway + app routes | **The biggest gap.** A hosted program listens on loopback and *nothing in Grom proxies to it*. It can do background work and be reached by other software on the phone, but it is not reachable through the authenticated data plane. Without this the feature is supervision, not serving |
 | T-03, T-12, T-13 — release store, local and HTTPS sources | A definition points at a directory the operator already filled. There is no "install this artifact" step, and no `npm` on the device (APPS.md §2), so dependencies must arrive vendored |
 | T-18 — secret sets | **Landed (D128)**: `secretEnv` names are sealed at rest and an unreadable one refuses the start. What is still missing is a UI to *enter* a new value for an existing program (the definition dialog replaces it whole) |
 | T-19 — UI card | **Landed (D126)**: `Meni → Hosted apps`, backed by Binder API 13 |
-| T-34–T-36 — backup and restore | **Landed (D129)**: a checksummed archive and an all-or-nothing restore |
+| T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
 Gate: `tools/test-policy` **115/115** (#111–#115 new), `docs/APPS.md`.
@@ -1020,9 +1066,54 @@ Still open, and why:
 
 | Gap | Why it is still open |
 |---|---|
-| **Per-program public exposure** (T-16, T-17) | a hosted program listens on loopback. Exposing one needs its own decision (which program, which hostname, which credential) — the SSH tunnel already solves this for the data plane |
+| **Per-program public exposure beyond the gateway** | T-16/T-17 are landed (D133): a program is reachable through `/v1/apps/{id}/proxy/*` for a caller holding `apps.call`. What is not built is a *name* in front of it — which program on which hostname for which client — and that needs the release store and an operator decision, so the SSH tunnel or a relay remains the way the world reaches the data plane |
 | Dependency installation | no `npm` on the device; programs ship `node_modules` |
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
 Gate: `tools/test-policy` **120/120** (#116–#120 new), `docs/APPS.md`.
+
+---
+
+## 11. The gateway to a hosted program (D133, T-16/T-17)
+
+**Landed (2026-11).** Phase 1Y. Before it, a hosted program listened on loopback
+and **nothing in Grom proxied to it**: it could do background work and be reached
+by other software on the phone, but not through the authenticated data plane. That
+was supervision, not serving.
+
+| piece | file | what it decides |
+|---|---|---|
+| decisions and the seam | `superserver/AppGateway.kt` (`AppGateway`, `AppGatewayPort`, `AppTarget`) | which port may be dialled, which headers cross, whether an upgrade is refused |
+| the wire | `superserver/net/LoopbackTransport.kt` | one loopback socket, one request, one response, `Connection: close` |
+| data-plane routes | `superserver/SuperRouter.kt` (`appRoute`) | `/v1/apps`, `/v1/apps/{id}`, `{id}/logs`, `{id}/{start,stop,restart,reset}`, `{id}/proxy/<path>` |
+| operator route | `http/Router.kt` (`proxyTargetFor`, `appProxy`) | `/grom/v1/apps/{id}/proxy/<path>` on the bearer-authenticated loopback plane |
+| live state | `ServerRuntime.kt` (`hostedApps`, `controlGateway`) | a port only while the process `isAlive`; Grom's own ports added to the refusal set |
+| grants | `cluster/PeerRecord.kt` | `apps.read`, `apps.call` grantable to a peer; `apps.control` **not** |
+
+What the bridge refuses, and the answer it gives:
+
+| refused | answer | why |
+|---|---|---|
+| `Upgrade` header | `501 NOT_SUPPORTED` | no frame protocol on either plane (D46); decided before a socket opens |
+| program pinned to a Grom port | `502 PROXY_TARGET_REFUSED` | `AppPorts` allows any port above 1024; this is the guard against a control-plane bypass |
+| program not running | `503 APP_NOT_RUNNING` | a program in `BACKOFF` still remembers a port; dialling it would report a timeout instead of the truth |
+| id not matching `^[a-z][a-z0-9-]{2,47}$` | `404 APP_NOT_FOUND` | an id is a name, never a path |
+| `..`, backslash, control character, leading `//` in the path | `400 BAD_PROXY_PATH` | the path is forwarded verbatim and must still be a path |
+| body over `maxBodyBytes` | `413 PAYLOAD_TOO_LARGE` | checked before connecting |
+| upstream body over the fixed cap | `502 APP_RESPONSE_TOO_LARGE` | a program cannot exhaust server memory through the bridge |
+| `/v1/apps/{id}/rollback` | `404` | T-03 (`apps/ReleaseStore.kt`) is not built, so there is no version to roll back to |
+
+`Authorization`, `Cookie` and every `X-Grom-*` are stripped in both directions, and
+a program's `Set-Cookie` is not relayed. A response keeps the program's own
+`Content-Type` and bytes through `SuperResponse.Raw`; the head is still built by
+the server, with `Connection: close`, `Cache-Control: no-store`,
+`X-Content-Type-Options: nosniff` and a header sanitiser.
+
+**Still open after 1Y:** a *name* in front of the gateway (which program on which
+hostname for which client) — the tunnel or a relay remains how the world reaches
+the data plane; rollback (T-03); and the deploy transaction (T-11).
+
+Gate: `tools/test-policy` **132/132** (#127–#132 new), `GatewayTest` (15 cases
+against a real loopback program), `AppsRouterTest` (10 cases), `docs/APPS.md`
+§5.4a, `docs/specs/S5-super-server.md` S5-R066.

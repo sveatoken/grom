@@ -24,7 +24,7 @@ grom/
 ├── testapps/               samecert / foreigncert — the C-008 evidence
 ├── web/                    the static download page (GitHub Pages, D49)
 ├── docs/                   000-decisions, specs S1–S8, F1 plan, master plan, roadmap, guides
-├── tools/                  gates, plus grom-fleet, grom-hub and grom-provision
+├── tools/                  gates, plus grom-fleet, grom-hub, grom-provision and grom-relay
 ├── scripts/                test keys and the arm64 Node runtime pipeline
 ├── third_party/            the dependency ledger
 └── keys/                   TEST-ONLY signing material (see D4)
@@ -55,7 +55,7 @@ second process (D58).
 
 | Item | State |
 |---|---|
-| Embedding (`GromEmbed`, API 3) | **delivered** — `:engine` + `:sdk`, consent gate, project registry |
+| Embedding (`GromEmbed`, API 13) | **delivered** — `:engine` + `:sdk`, consent gate, project registry |
 | Dashboard lamps | **delivered** — pure `DashboardModel`, green only for measured values |
 | SSH bridge | **delivered in code** — TOFU pin, `tcpip-forward` only, one-destination filter, sealed credentials; proven against a real SSH server in JVM tests |
 | SSH bridge on a device | **open** — never run on hardware, like the rest of the server |
@@ -134,7 +134,7 @@ release shows its version and a **Download APK** button that opens the matching
 flavour asset in the browser. A failed check is reported as a failure, never as
 "up to date". Grom never downloads or installs an APK itself.
 
-Tagging is the release process: `git tag v0.6.0 && git push origin v0.6.0`
+Tagging is the release process: `git tag v0.31.0 && git push origin v0.31.0`
 runs `.github/workflows/release.yml`, which builds both roles with the runtime
 inside, verifies the contents and signature, and publishes
 `grom-server29.apk`, `grom-peripheral26.apk` and `SHA256SUMS` under stable
@@ -617,7 +617,7 @@ can be replayed to detect tampering. Three agent crashes in ten minutes
 quarantine it, and only a human can clear that.
 
 Full rationale: `docs/000-decisions.md`. Normative contracts:
-`docs/specs/S1`–`S5`.
+`docs/specs/S1`–`S8`.
 
 ## History
 

@@ -68,9 +68,15 @@ session id fixed by the initiator, and is accepted only inside a ±120 s window.
 `PunchSignal.acceptsAfter` states the only legal next kind, so a stray or replayed
 message is dropped rather than acted on.
 
-The relay's `observed` address is **outside** the signature. Only the relay can
-know it, and a hostile relay can lie; it is therefore a hint about whether a
-direct path is plausible, never an identity.
+The relay's `observed` address is **outside** the signature and is **not measured
+by the relay**. `tools/relay/GromRelay.java` reads `observed` from the request
+body and forwards it (`Punch.parse`), and contains no `getRemoteAddress` call at
+all, so the field is a *claim by the sender*, not an observation. It is carried as
+a hint about whether a direct path is plausible and is never an identity; a
+hostile relay can rewrite it, and so can the sender. An earlier version of this
+section said "only the relay can know it", which the code does not implement.
+Deriving it from the socket — and refusing a body-supplied value — is a real
+change to the protocol, listed as open work rather than done.
 
 ### 2.3 The route defaults to the relay
 
