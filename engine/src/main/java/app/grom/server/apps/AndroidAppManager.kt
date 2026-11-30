@@ -214,6 +214,19 @@ class AndroidAppManager(
         return removed
     }
 
+    /**
+     * The loopback port of a program that is *actually running* (T-16).
+     *
+     * Deliberately not "the port this program was allocated": a program in
+     * `BACKOFF` or `QUARANTINED` still remembers a port, and proxying to it
+     * would wait on a socket nobody is listening on. Null means "no bridge".
+     */
+    fun runningPort(id: String): Int? = synchronized(lock) {
+        val entry = running[id] ?: return@synchronized null
+        if (!entry.process.isAlive) return@synchronized null
+        ports[id]
+    }
+
     /** How many programs are running right now (D130: the wake-lock reason). */
     fun activeCount(): Int = synchronized(lock) {
         running.values.count { it.process.isAlive }

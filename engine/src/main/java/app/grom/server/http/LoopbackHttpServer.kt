@@ -144,11 +144,15 @@ class LoopbackHttpServer(
     }
 
     private fun writeResponse(output: OutputStream, response: HttpResponse) {
-        val body = response.body.toByteArray(Charsets.UTF_8)
+        // A proxied body is already bytes and carries its own type (T-16).
+        // Resolving them through `String` would corrupt anything that is not
+        // UTF-8 text, which for a hosted program includes every image.
+        val body = response.bodyBytes ?: response.body.toByteArray(Charsets.UTF_8)
         val head = StringBuilder(160)
         head.append("HTTP/1.1 ").append(response.status).append(' ')
             .append(reason(response.status)).append("\r\n")
-        head.append("Content-Type: application/json; charset=utf-8\r\n")
+        head.append("Content-Type: ")
+            .append(response.contentType ?: "application/json; charset=utf-8").append("\r\n")
         head.append("Content-Length: ").append(body.size).append("\r\n")
         head.append("Connection: close\r\n")
         head.append("Cache-Control: no-store\r\n")

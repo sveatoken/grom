@@ -3,11 +3,20 @@ package app.grom.server.http
 
 import app.grom.server.core.Token
 
-/** A response ready to be written to the socket. */
+/**
+ * A response ready to be written to the socket.
+ *
+ * [bodyBytes] and [contentType] exist for the one route whose body did not come
+ * from this process: the operator-only proxy to a hosted program (T-16). They
+ * default to null, and a null means "the body is UTF-8 JSON", so every existing
+ * caller is unchanged.
+ */
 data class HttpResponse(
     val status: Int,
     val body: String,
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    val bodyBytes: ByteArray? = null,
+    val contentType: String? = null
 )
 
 /** A handler failure that maps onto a stable error code (S2-R030). */
@@ -77,6 +86,29 @@ interface GromApi {
     /** Restores one archive over a program's state. */
     fun appRestore(body: String): Map<String, Any?> =
         mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
+
+    /**
+     * The operator-only proxy to one hosted program (T-16).
+     *
+     * This plane is loopback and bearer-authenticated, so "operator only" is not
+     * an extra grant here: reaching this method at all already required the
+     * token. It exists so an operator can debug a program from the phone without
+     * publishing it, and it goes through the same `AppGateway` as the data
+     * plane, so both bridges refuse the same things.
+     */
+    fun appProxy(id: String, subPath: String, request: HttpRequest): HttpResponse =
+        HttpResponse(
+            503,
+            Json.encode(
+                mapOf(
+                    "ok" to false,
+                    "error" to mapOf(
+                        "code" to "APPS_NOT_AVAILABLE",
+                        "message" to "this server hosts no programs"
+                    )
+                )
+            )
+        )
 }
 
 /**
@@ -116,6 +148,14 @@ class Router(
         }
         limiter.noteSuccess()
 
+        // The operator-only gateway to a hosted program (T-16). It is a prefix,
+        // not an exact path, because the program owns everything after
+        // `/proxy`. A bearer token was required to get this far.
+        val proxied = proxyTargetFor(path)
+        if (proxied != null) {
+            return api.appProxy(proxied.first, proxied.second, request)
+        }
+
         val allowed = ROUTES[path]
             ?: return error(404, "NOT_FOUND", "no such endpoint")
         if (request.method !in allowed.methods) {
@@ -133,6 +173,22 @@ class Router(
         } catch (failure: ApiException) {
             error(failure.status, failure.code, failure.message ?: "")
         }
+    }
+
+    /**
+     * `/grom/v1/apps/{id}/proxy[/...]` → `(id, subPath)`, or null for anything
+     * else. `/grom/v1/apps/action` is a different route and is not a proxy.
+     */
+    private fun proxyTargetFor(path: String): Pair<String, String>? {
+        if (!path.startsWith(APP_PROXY_PREFIX)) return null
+        val rest = path.removePrefix(APP_PROXY_PREFIX)
+        val slash = rest.indexOf('/')
+        if (slash <= 0) return null
+        val id = rest.substring(0, slash)
+        val tail = rest.substring(slash)
+        if (tail != PROXY_MARKER && !tail.startsWith("$PROXY_MARKER/")) return null
+        val subPath = tail.removePrefix(PROXY_MARKER)
+        return id to subPath.ifEmpty { "/" }
     }
 
     private fun dispatch(route: Route, request: HttpRequest): HttpResponse = when (route.action) {
@@ -236,6 +292,10 @@ class Router(
 
     companion object {
         const val HEALTH = "/grom/v1/health"
+
+        /** `/grom/v1/apps/{id}/proxy/...` — the operator's bridge (T-16). */
+        private const val APP_PROXY_PREFIX = "/grom/v1/apps/"
+        private const val PROXY_MARKER = "/proxy"
 
         private val MAP_LIMITS = mapOf("X-Grom-Api" to "1")
 

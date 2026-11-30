@@ -44,6 +44,7 @@ import app.grom.server.doctor.DoctorDocument
 import app.grom.server.doctor.RunMarkerStore
 import app.grom.server.http.ApiException
 import app.grom.server.http.GromApi
+import app.grom.server.http.HttpRequest
 import app.grom.server.http.HttpResponse
 import app.grom.server.http.LoopbackHttpServer
 import app.grom.server.http.Router
@@ -78,6 +79,10 @@ import app.grom.server.http.JsonParser
 import app.grom.server.superserver.AuthMode
 import app.grom.server.superserver.ConfigParse
 import app.grom.server.superserver.ConfigExport
+import app.grom.server.superserver.AppGateway
+import app.grom.server.superserver.AppGatewayPort
+import app.grom.server.superserver.AppTarget
+import app.grom.server.superserver.SuperResponse
 import app.grom.server.superserver.SuperServerConfig
 import app.grom.server.superserver.SuperServerConfigInput
 import app.grom.server.superserver.SuperServerHost
@@ -305,6 +310,95 @@ class ServerRuntime(
     val port: Int get() = GromPrefs.port(context)
 
     /**
+     * Hosted programs as the data plane sees them (T-16, T-17, D133).
+     *
+     * The router holds this seam and never the manager: it can ask for a port,
+     * a catalogue, a log tail and one control word, and it cannot read a
+     * program's environment, its secrets or its files. Everything here reads
+     * live state, so a program that stopped a millisecond ago is already
+     * unproxiable.
+     */
+    private val hostedApps: AppGatewayPort = object : AppGatewayPort {
+
+        override fun target(id: String): AppTarget = synchronized(lock) {
+            val manager = appManager
+                ?: return@synchronized AppTarget.Refused(503, "APPS_NOT_AVAILABLE")
+            if (appRegistry.get(id) == null) {
+                return@synchronized AppTarget.Refused(404, "APP_NOT_FOUND")
+            }
+            val running = manager.runningPort(id)
+                ?: return@synchronized AppTarget.Refused(503, "APP_NOT_RUNNING")
+            AppTarget.Running(running)
+        }
+
+        override fun catalogue(): List<Map<String, Any?>> = appEntries()
+
+        override fun describe(id: String): Map<String, Any?>? =
+            appEntries().firstOrNull { it["id"] == id }
+
+        override fun logs(id: String, limit: Int): Map<String, Any?> = appLogs(id, limit)
+
+        override fun control(id: String, action: String): Map<String, Any?> =
+            appAction(id, action)
+    }
+
+    /** The catalogue the router may publish: ids, state and ports, no paths. */
+    private fun appEntries(): List<Map<String, Any?>> {
+        val raw = appsStatus()["apps"]
+        if (raw !is List<*>) return emptyList()
+        return raw.mapNotNull { it as? Map<*, *> }.map { entry ->
+            linkedMapOf<String, Any?>(
+                "id" to entry["id"],
+                "title" to entry["title"],
+                "state" to entry["state"],
+                "health" to entry["health"],
+                "enabled" to entry["enabled"],
+                "restarts" to entry["restarts"]
+            )
+        }
+    }
+
+    /**
+     * One proxied request on the loopback plane (T-16).
+     *
+     * It shares [AppGateway] with the data plane on purpose: two bridges with
+     * two rule sets is how a control-plane bypass gets built one refactor at a
+     * time. The only difference is which door the caller came through.
+     */
+    override fun appProxy(id: String, subPath: String, request: HttpRequest): HttpResponse {
+        val answer = controlGateway.proxy(id, subPath, request)
+        return when (answer) {
+            is SuperResponse.Raw -> HttpResponse(
+                status = answer.status,
+                body = "",
+                headers = answer.headers,
+                bodyBytes = answer.body,
+                contentType = answer.contentType
+            )
+            is SuperResponse.Json -> HttpResponse(answer.status, answer.body, answer.headers)
+            is SuperResponse.Stream -> HttpResponse(
+                500,
+                """{"ok":false,"error":{"code":"PROXY_UNEXPECTED"}}"""
+            )
+        }
+    }
+
+    /** Built once; the gate's own port set is fixed for the life of the process. */
+    private val controlGateway: AppGateway by lazy {
+        AppGateway(
+            apps = hostedApps,
+            maxBodyBytes = app.grom.server.http.HttpParser.MAX_BODY_BYTES,
+            forbiddenPorts = gromListeningPorts()
+        )
+    }
+
+    /**
+     * Every fixed port this process can bind. A program pinned to one of them is
+     * never proxied; the data plane adds the live data-plane port at build time.
+     */
+    private fun gromListeningPorts(): Set<Int> = AppGateway.DEFAULT_GROM_PORTS + port
+
+    /**
      * The public data plane (D39). It is built lazily and started only in the
      * server role; the peripheral role never constructs a listening path.
      */
@@ -327,7 +421,8 @@ class ServerRuntime(
             configExport = { configExportJson() },
             version = { hostVersion(context) },
             ai = aiGateway,
-            mesh = mesh
+            mesh = mesh,
+            hosted = hostedApps
         )
     }
 

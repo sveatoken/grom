@@ -863,6 +863,49 @@ check "no format string is fetched without its arguments" \
 check "the dropdown menu scrolls and is height-capped, so the last rows stay reachable" \
   bash -c 'M=app/src/main/java/app/grom/server/GromActivity.kt && B=$(awk "/private fun showMenu/{f=1} f{print} f&&/^    }/{exit}" "$M") && printf "%s" "$B" | grep -q "ScrollView(this)" && printf "%s" "$B" | grep -q "isFillViewport = true" && printf "%s" "$B" | grep -q "cardView.measure(" && printf "%s" "$B" | grep -q "minOf(contentHeight, maxHeight)"'
 
+# 127. The data-plane bridge exists, and the router knows only its seam (D133).
+#      The router must not reach the app manager or the registry directly: a
+#      gateway that can read a program's environment is a gateway that can leak
+#      it, and a router that can is one refactor away from doing so.
+check "the bridge exists and the router knows only its seam" \
+  bash -c 'G=engine/src/main/java/app/grom/server/superserver/AppGateway.kt && R=engine/src/main/java/app/grom/server/superserver/SuperRouter.kt && test -f "$G" && grep -q "class AppGateway" "$G" && grep -q "interface AppGatewayPort" "$G" && grep -q "bridge.proxy" "$R" && ! grep -q "AndroidAppManager" "$R" && ! grep -q "AppRegistry" "$R"'
+
+# 128. Grom's credential never crosses the bridge. The request that reached the
+#      gateway was authenticated with a token or a signature that belongs to the
+#      server, not to the program; forwarding it would let a program replay an
+#      operator credential, and forwarding it *to* a program would hand it the
+#      key to the control plane.
+check "no grom credential is forwarded to a hosted program" \
+  bash -c 'G=engine/src/main/java/app/grom/server/superserver/AppGateway.kt && A=$(awk "/private fun forwardedHeaders/{f=1} f{print} f&&/^    }$/{exit}" "$G") && test -n "$A" && printf "%s" "$A" | grep -q "CREDENTIAL_HEADERS" && grep -q "\"authorization\"" "$G" && grep -q "\"cookie\"" "$G" && grep -q "\"x-grom-\"" "$G"'
+
+# 129. There is no upgrade path on either plane (D46). The refusal must come
+#      before any socket is opened: an upgrade that reached a program would put
+#      a frame protocol inside a bridge that speaks bytes and knows nothing
+#      about frames.
+check "an upgrade is refused before a socket is opened" \
+  bash -c 'G=engine/src/main/java/app/grom/server/superserver/AppGateway.kt && A=$(awk "/^    fun proxy\(/{f=1} f{print} f&&/^    }$/{exit}" "$G" | grep -n "NOT_SUPPORTED" | head -1 | cut -d: -f1) && B=$(awk "/^    fun proxy\(/{f=1} f{print} f&&/^    }$/{exit}" "$G" | grep -n "exchange(" | head -1 | cut -d: -f1) && test -n "$A" && test -n "$B" && test "$A" -lt "$B"'
+
+# 130. A paired device may use a program and may not decide whether it runs
+#      (D133). `apps.control` is deliberately absent from PEER_GRANTABLE: a
+#      restart is a lifecycle decision, and the pairing dialog must not be able
+#      to offer it.
+check "the control scope is never grantable to a paired device" \
+  bash -c 'P=engine/src/main/java/app/grom/server/cluster/PeerRecord.kt && B=$(awk "/val PEER_GRANTABLE/{f=1} f{print} f&&/^        \)/{exit}" "$P") && test -n "$B" && ! printf "%s" "$B" | grep -q "APPS_CONTROL" && grep -q "APPS_CONTROL(\"apps.control\")" "$P"'
+
+# 131. A program is proxied only while its process is alive (D133). A program in
+#      BACKOFF or QUARANTINED still remembers a port; proxying to it would dial a
+#      socket nobody listens on and report a timeout where the truth is "it is
+#      not running".
+check "a program is proxied only while its process is alive" \
+  bash -c 'A=engine/src/main/java/app/grom/server/apps/AndroidAppManager.kt && B=$(awk "/fun runningPort/{f=1} f{print} f&&/^    }$/{exit}" "$A") && test -n "$B" && printf "%s" "$B" | grep -q "isAlive"'
+
+# 132. The operator's loopback plane uses the same bridge, and a proxied body
+#      keeps its own content type and its own bytes (D133). Two bridges with two
+#      rule sets is how a control-plane bypass is built; a body resolved through
+#      `String` is how an image is corrupted.
+check "the control plane proxies through the same gateway and keeps the bytes" \
+  bash -c 'grep -q "APP_PROXY_PREFIX" engine/src/main/java/app/grom/server/http/Router.kt && grep -q "fun appProxy" engine/src/main/java/app/grom/server/http/Router.kt && grep -q "controlGateway.proxy" engine/src/main/java/app/grom/server/ServerRuntime.kt && grep -q "response.contentType" engine/src/main/java/app/grom/server/superserver/SuperServer.kt && grep -q "bodyBytes" engine/src/main/java/app/grom/server/http/LoopbackHttpServer.kt'
+
 echo
 TOTAL=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ]; then

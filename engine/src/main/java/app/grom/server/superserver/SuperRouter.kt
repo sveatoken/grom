@@ -21,6 +21,22 @@ sealed class SuperResponse {
     ) : SuperResponse()
 
     /**
+     * A response whose body came from somewhere else and is not JSON (T-16).
+     *
+     * `Json` forces `Content-Type: application/json`, which is right for every
+     * route the router answers itself and wrong for a proxied program: an image,
+     * an HTML page and an SSE body all arrive through [AppGateway]. The writer in
+     * `SuperServer` therefore has a separate head for this type, and it still
+     * forces `Connection: close`, `Cache-Control: no-store` and `nosniff`.
+     */
+    class Raw(
+        val status: Int,
+        val contentType: String,
+        val body: ByteArray,
+        val headers: Map<String, String> = emptyMap()
+    ) : SuperResponse()
+
+    /**
      * A response whose body is produced incrementally (SSE). The listener writes
      * the head, then hands the socket to [write] until the callback returns or
      * [StreamControl.isCancelled] reports shutdown.
@@ -69,6 +85,18 @@ class SuperRouter(
      */
     private val mesh: MeshPort = MeshPort.DISABLED,
     /**
+     * Hosted programs (D133, T-16/T-17). Disabled by default, so a router built
+     * without a manager answers `503 APPS_NOT_AVAILABLE` and `GET /v1/apps`
+     * returns an empty catalogue instead of inventing programs.
+     */
+    private val hosted: AppGatewayPort = AppGatewayPort.DISABLED,
+    /**
+     * Ports Grom binds itself. A hosted program pinned to one of them is never
+     * proxied: the gateway refuses with `502 PROXY_TARGET_REFUSED` rather than
+     * becoming a control-plane bypass.
+     */
+    private val gromPorts: Set<Int> = AppGateway.DEFAULT_GROM_PORTS,
+    /**
      * The measured data-plane endpoint, read at request time. A bind that has
      * not happened is reported as such; the route never invents an address.
      */
@@ -82,6 +110,9 @@ class SuperRouter(
     },
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
+
+    /** The bridge itself, built once per router so no request allocates one. */
+    private val bridge = AppGateway(hosted, config.maxBodyBytes, gromPorts)
 
     fun handle(request: HttpRequest, client: String): SuperResponse {
         val path = normalize(request.path)
@@ -233,11 +264,82 @@ class SuperRouter(
                 json(answer.status, answer.payload)
             }
 
+            path == APPS || path.startsWith("$APPS/") -> appRoute(path, request, principal)
+
             else -> error(404, "NOT_FOUND", "no such endpoint")
         }
     }
 
     // ------------------------------------------------------------------ routes
+
+    /**
+     * The hosted-program surface (T-16, T-17, D133).
+     *
+     * Three shapes, and each one needs a different grant:
+     *
+     * | path | scope |
+     * |---|---|
+     * | `GET /v1/apps` | `apps.read` |
+     * | `GET /v1/apps/{id}` | `apps.read` |
+     * | `GET /v1/apps/{id}/logs` | `apps.control` |
+     * | `POST /v1/apps/{id}/{start,stop,restart,reset}` | `apps.control` |
+     * | any method `/v1/apps/{id}/proxy/<path>` | `apps.call` |
+     *
+     * Rollback is deliberately absent: it needs `apps/ReleaseStore.kt`, which
+     * does not exist, so there is nothing to roll back *to*. A route that always
+     * answered `501` would be a promise the tree cannot keep.
+     */
+    private fun appRoute(
+        path: String,
+        request: HttpRequest,
+        principal: SuperAuth.Principal
+    ): SuperResponse {
+        if (path == APPS) {
+            if (!hasScope(principal, PeerScope.APPS_READ)) return scopeRequired()
+            if (request.method != "GET") return methodNotAllowed(request.method, "GET")
+            return json(200, mapOf("ok" to true, "apps" to hosted.catalogue()))
+        }
+
+        val rest = path.removePrefix("$APPS/")
+        if (rest.isEmpty()) return error(404, "NOT_FOUND", "no such endpoint")
+        val slash = rest.indexOf('/')
+        val id = if (slash < 0) rest else rest.substring(0, slash)
+        val tail = if (slash < 0) "" else rest.substring(slash)
+
+        if (!AppGateway.ID_PATTERN.matches(id)) return error(404, "APP_NOT_FOUND", "no such program")
+
+        if (tail.isEmpty()) {
+            if (!hasScope(principal, PeerScope.APPS_READ)) return scopeRequired()
+            if (request.method != "GET") return methodNotAllowed(request.method, "GET")
+            val document = hosted.describe(id)
+                ?: return error(404, "APP_NOT_FOUND", "no such program")
+            return json(200, mapOf("ok" to true, "app" to document))
+        }
+
+        val proxyAt = tail.indexOf(PROXY_SEGMENT)
+        if (proxyAt == 0) {
+            if (!hasScope(principal, PeerScope.APPS_CALL)) return scopeRequired()
+            // Every method is proxied, including HEAD and DELETE: the gateway is
+            // a bridge, not an allow-list, and the program decides what it does.
+            return bridge.proxy(id, tail.removePrefix("/proxy"), request)
+        }
+
+        if (tail == "/logs") {
+            if (!hasScope(principal, PeerScope.APPS_CONTROL)) return scopeRequired()
+            if (request.method != "GET") return methodNotAllowed(request.method, "GET")
+            val limit = request.query["limit"]?.toIntOrNull() ?: 200
+            return json(200, hosted.logs(id, limit))
+        }
+
+        val action = tail.removePrefix("/")
+        if (action in CONTROL_ACTIONS) {
+            if (!hasScope(principal, PeerScope.APPS_CONTROL)) return scopeRequired()
+            if (request.method != "POST") return methodNotAllowed(request.method, "POST")
+            return json(200, hosted.control(id, action))
+        }
+
+        return error(404, "NOT_FOUND", "no such endpoint")
+    }
 
     /** The three pairing routes: unsigned, but live only inside a session. */
     private fun pairingRoute(path: String, request: HttpRequest, client: String): SuperResponse {
@@ -696,6 +798,15 @@ class SuperRouter(
         const val AI_MESSAGES: String = "$AI_PATH/messages"
         /** Anthropic SDKs append `/v1/messages` to the base URL; both are served. */
         const val AI_MESSAGES_ALIAS: String = "$AI_PATH/v1/messages"
+        /** The hosted-program catalogue and the gateway prefix (T-16, T-17). */
+        const val APPS: String = "/v1/apps"
+
+        /** The one segment that means "proxy to this program's own port". */
+        const val PROXY_SEGMENT: String = "/proxy"
+
+        /** The exact control words; anything else is `404`, never a default. */
+        val CONTROL_ACTIONS: Set<String> = setOf("start", "stop", "restart", "reset")
+
         const val PAIR_IDENTITY: String = "/v1/pair/identity"
         const val PAIR_HELLO: String = "/v1/pair/hello"
         const val PAIR_POLL: String = "/v1/pair/poll"

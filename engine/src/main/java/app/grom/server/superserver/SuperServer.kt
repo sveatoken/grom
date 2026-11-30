@@ -205,6 +205,8 @@ class SuperServer(
                         runCatching { client.close() }
                     }
                 }
+            } else if (response is SuperResponse.Raw) {
+                writeRaw(client.getOutputStream(), response)
             } else {
                 writeJson(client.getOutputStream(), response as SuperResponse.Json)
             }
@@ -283,6 +285,44 @@ class SuperServer(
         output.write(body)
         output.flush()
     }
+
+    /**
+     * Writes a response whose body came from a hosted program (T-16).
+     *
+     * The upstream `Content-Type` is kept — replacing it with JSON would be a
+     * lie about the bytes — and the same three safety headers as every other
+     * response are forced, not inherited from the program.
+     */
+    private fun writeRaw(output: OutputStream, response: SuperResponse.Raw) {
+        val body = response.body
+        val head = StringBuilder(192)
+        head.append("HTTP/1.1 ").append(response.status).append(' ')
+            .append(reason(response.status)).append("\r\n")
+        head.append("Content-Type: ").append(sanitiseHeader(response.contentType)).append("\r\n")
+        head.append("Content-Length: ").append(body.size).append("\r\n")
+        head.append("Connection: close\r\n")
+        head.append("Cache-Control: no-store\r\n")
+        head.append("X-Content-Type-Options: nosniff\r\n")
+        for ((name, value) in response.headers) {
+            if (!isSafeHeaderName(name)) continue
+            head.append(name).append(": ").append(sanitiseHeader(value)).append("\r\n")
+        }
+        head.append("\r\n")
+        output.write(head.toString().toByteArray(Charsets.ISO_8859_1))
+        output.write(body)
+        output.flush()
+    }
+
+    /** A header value with no CR, LF or NUL, so a program cannot split a head. */
+    private fun sanitiseHeader(value: String): String {
+        val clean = value.filter { it != '\r' && it != '\n' && it != '\u0000' }
+        return if (clean.length > 1_024) clean.substring(0, 1_024) else clean
+    }
+
+    private fun isSafeHeaderName(name: String): Boolean =
+        name.isNotEmpty() &&
+            name.length <= 128 &&
+            name.all { it in '!'..'~' && it != ':' && it != '(' && it != ')' }
 
     private fun writeStreamHead(output: OutputStream, headers: Map<String, String>) {
         val head = StringBuilder(192)

@@ -82,7 +82,12 @@ class SuperServerHost(
      * The server network (D99). It is read at request time, so enabling
      * discovery or pairing another server needs no rebind.
      */
-    private val mesh: MeshPort = MeshPort.DISABLED
+    private val mesh: MeshPort = MeshPort.DISABLED,
+    /**
+     * Hosted programs (D133, T-16/T-17). Disabled unless the runtime installed a
+     * manager, so a peripheral role answers "none" rather than failing.
+     */
+    private val hosted: AppGatewayPort = AppGatewayPort.DISABLED
 ) {
 
     private val lock = Any()
@@ -397,6 +402,11 @@ class SuperServerHost(
             pairing = pairing,
             ai = ai,
             mesh = mesh,
+            hosted = hosted,
+            // Every port this process can bind: the control plane, the data
+            // plane (which the operator may have moved) and the fixed defaults.
+            // A program pinned to any of them is never proxied.
+            gromPorts = AppGateway.DEFAULT_GROM_PORTS + controlPort + loaded.port,
             configExport = configExport,
             gromVersion = version,
             dataPlane = {

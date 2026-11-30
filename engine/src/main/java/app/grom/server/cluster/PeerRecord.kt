@@ -50,7 +50,29 @@ enum class PeerScope(val wireName: String) {
      * using a service locally and borrowing this device's federation are two
      * decisions.
      */
-    MESH_CALL("mesh.call");
+    MESH_CALL("mesh.call"),
+
+    /** See which hosted programs exist and what state they are in (D133). */
+    APPS_READ("apps.read"),
+
+    /**
+     * Reach one hosted program through the data-plane gateway (D133, T-16).
+     *
+     * It is narrower than it sounds: the caller names a program id, and the
+     * bridge dials that program's own loopback port. It grants no route to the
+     * control plane — the gateway refuses a program pinned to a Grom port — and
+     * it never carries Grom's credential to the program.
+     */
+    APPS_CALL("apps.call"),
+
+    /**
+     * Start, stop, restart or reset a hosted program (D133, T-17).
+     *
+     * Deliberately **not** in [PEER_GRANTABLE]: a paired device may use a
+     * program and may not decide whether it runs. An operator credential holds
+     * it because `hasScope` treats an operator as holding every scope.
+     */
+    APPS_CONTROL("apps.control");
 
     companion object {
 
@@ -69,7 +91,9 @@ enum class PeerScope(val wireName: String) {
             SERVICES_READ,
             SERVICES_CALL,
             AI_READ,
-            AI_CHAT
+            AI_CHAT,
+            APPS_READ,
+            APPS_CALL
         )
 
         fun fromWire(raw: String?): PeerScope? =
