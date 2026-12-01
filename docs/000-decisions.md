@@ -2910,10 +2910,11 @@ head is still built by the server, with `Connection: close`, `Cache-Control:
 no-store`, `X-Content-Type-Options: nosniff`, and a header sanitiser that removes
 CR, LF and NUL so a program cannot split a response.
 
-**8. Rollback is not routed, because there is nothing to roll back to.** T-03
-(`apps/ReleaseStore.kt`) is not built, so `/v1/apps/{id}/rollback` is `404` — the
-same answer as any other path that does not exist, rather than a `501` that
-promises a feature.
+**8. Rollback was not routed, because there was nothing to roll back to.** At
+the time this decision was written, T-03 (`apps/ReleaseStore.kt`) was not built,
+so `/v1/apps/{id}/rollback` answered `404` — the same answer as any other path
+that does not exist, rather than a `501` that promises a feature. **Amended by
+D134:** the store now exists and the route is served under `apps.control`.
 
 *Deliberately not done:* a per-program hostname (a name in front of the gateway
 is a separate decision, and the tunnel already solves reachability); connection
@@ -2923,6 +2924,95 @@ forwarding the operator's `Authorization` (see §4); and a UI to publish a progr
 
 *Enforced by:* `GatewayTest` (15 cases over a real loopback program — the
 credential, the upgrade, the Grom port, the traversal path, the body cap, the
-chunked body, the dead port), `AppsRouterTest` (10 cases — the three grants, the
-non-grantable control scope, the absent rollback), and `tools/test-policy`
-#127–#132.
+chunked body, the dead port), `AppsRouterTest` (13 cases — the three grants, the
+non-grantable control scope, releases as a read, rollback as a control), and
+`tools/test-policy` #127–#132 (the gateway) with #133–#136 (releases).
+
+## D134 — A release is a stored directory, and a rollback is a file operation
+
+T-03 asked for "release layout, pointer files, retention, atomic staging rename".
+`apps/ReleaseStore.kt` implements it as the smallest thing that can survive a
+process death and be tested without a phone.
+
+**1. The release is a directory beside a metadata file, not inside it.**
+`apps/<id>/releases/<version>/` is exactly the program's code. `proven`, the
+creation time and the sizes live in `releases/<version>.json` — a sibling, so
+the directory that becomes `app/` on a rollback contains nothing this class
+invented. `current` and `previous` stay plain text files holding one version
+each, the same shape the master plan's §G.5 describes.
+
+**2. A version is a grammar, checked before it is a path.** `VERSION_PATTERN` is
+`MAJOR.MINOR.PATCH` with an optional dotted tag. `releaseDir` builds a directory
+name out of the string, so `../x` is refused as a malformed version before any
+`File` is constructed from it. Three entry points (`create`, `commit`,
+`activate`) re-check it themselves rather than trusting a caller.
+
+**3. Every write lands through a staging name and one `renameTo`.** A release is
+copied into `releases/<version>.staging/` and renamed into place; `app/` is
+copied into `app.swap/` and renamed over it. A half-copied release is never
+visible under its final name, and a failed swap puts the old directory back.
+
+**4. `previous` is written before `current`.** On a commit the order is: rename
+the release, write its metadata, write `previous`, write `current`. If the
+process dies anywhere before the last write, `current` still names the release
+that was running. The store does not have a transaction log; it has an order.
+
+**5. The snapshot is a copy, and the manager stops the program first.**
+`create` does not move `app/`; it copies it. The manager stops a running program
+for the copy and restarts it afterwards, because a snapshot of a directory being
+written is a torn snapshot, and the whole point of the store is that a release is
+what ran.
+
+**6. Rollback materialises through the same staging rename.** The program is
+stopped, `releases/<previous>/` is copied into `app.swap/`, `app/` is renamed
+aside, the swap takes its place, the old directory is deleted, and the two
+pointers are flipped. No network, no compiler, no rebuild. When the restart after
+a rollback fails (a release whose entry point is missing), the rollback is still
+reported as done and the start failure is attached **beside** it: the version did
+change, and hiding that would hide which one is on disk.
+
+**7. Retention protects three things by name, and reports the fourth.** `current`
+and `previous` are never pruned. Among the rest, only `proven` releases are
+candidates; with the default five that is current + previous + three older.
+Unproven releases are left alone — retention is not the place to delete something
+that never proved itself. The bytes reclaimed are returned, not assumed, because
+a phone has 32 GB. A staging directory older than an hour is swept, because no
+live deploy can own one that old.
+
+**8. A symbolic link is refused, never followed.** `scan` and `copy` both stop on
+a symlink and answer `RELEASE_UNSAFE_FILE`. A link inside a program's tree can
+point at another program's data, and a release that copied it would put that
+data under the release's name. The same reason `AppBackup` refuses links (D129).
+
+**9. The routes split by grant, and the control scope decides.** `GET
+/v1/apps/{id}/releases` is `apps.read`; `POST /v1/apps/{id}/rollback` is
+`apps.control`, the one scope `PeerScope.PEER_GRANTABLE` does not contain. A
+paired device may read a program's versions and may not replace the code it runs.
+The loopback plane gets three routes of its own (`/grom/v1/apps/releases`,
+`/grom/v1/apps/release`, `/grom/v1/apps/rollback`) so an operator does not need
+the data plane to do it.
+
+**10. The store records the verdict it is given; it does not measure one.**
+`create` takes a `proven` flag and `commit` takes one. `AndroidAppManager
+.createRelease` passes `true`, and that is exactly what it means there: the
+operator chose to keep the code that is installed, so the store records that
+choice — **not** a health probe, which it never runs. `commit(proven = false)`
+stores a candidate without moving the pointers and without letting retention
+delete it. The measured gate that makes a candidate `proven` is T-04, and the
+deploy transaction that calls it is T-11; this class is the file layer both
+need.
+
+*Deliberately not done:* the deploy transaction (T-11), the local and HTTPS
+sources (T-12/T-13), the health gate (T-04), a UI button (which needs a Binder
+method, so API 14), signing a release, encrypting a release at rest, and any
+per-program hostname. None of them is required for a rollback to be a file
+operation, and each is a bigger decision than this one.
+
+*Enforced by:* `ReleaseStoreTest` (23 cases — create, commit, the two pointers,
+the staging rename, retention and its byte count, unproven protection, both
+rollback directions, a broken pointer, a symlink, the version grammar),
+`AppReleaseManagerTest` (5 cases — the manager's create/list/rollback wiring,
+the missing-entry guard, and the unknown-id answer, all without spawning a
+process), `AppsRouterTest` (13 cases — releases as a read, rollback as a
+control, the non-grantable scope), `RouterTest`/`AppsRoutesTest` (the three
+control-plane routes), and `tools/test-policy` #133–#136.

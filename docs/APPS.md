@@ -243,8 +243,11 @@ taken one is **named**, never silently replaced.
 | `POST` | `/grom/v1/apps/backup` | `{"id": …, "includeCode": false}` — a new archive (D129) |
 | `GET` | `/grom/v1/apps/backups?id=…` | the archives that exist for one program |
 | `POST` | `/grom/v1/apps/restore` | `{"id": …, "name": …, "replace": true}` |
+| `GET` | `/grom/v1/apps/releases?id=…` | stored versions, the `current` and `previous` pointers (T-03) |
+| `POST` | `/grom/v1/apps/release` | `{"id": …, "version": "1.2.3"}` — records the installed code (T-03) |
+| `POST` | `/grom/v1/apps/rollback` | `{"id": …}` — swaps `current` and `previous` (T-03) |
 
-All seven sit behind the existing bearer authentication; nothing unauthenticated
+All ten sit behind the existing bearer authentication; nothing unauthenticated
 was added. They live on the **control plane** (loopback only), like every other
 `/grom/v1/*` route — a hosted program is administered from the phone, never from
 the network.
@@ -275,6 +278,8 @@ not serving. It is now `superserver/AppGateway.kt` (the decisions) plus
 | `GET` | `/v1/apps/{id}/logs` | `apps.control` |
 | `POST` | `/v1/apps/{id}/{start,stop,restart,reset}` | `apps.control` |
 | any | `/v1/apps/{id}/proxy/<path>` | `apps.call` |
+| `GET` | `/v1/apps/{id}/releases` | `apps.read` |
+| `POST` | `/v1/apps/{id}/rollback` | `apps.control` |
 | any | `/grom/v1/apps/{id}/proxy/<path>` (loopback, operator) | the bearer token |
 
 `apps.control` is **not** in `PeerScope.PEER_GRANTABLE`: a paired device may use a
@@ -305,10 +310,30 @@ on an image is a lie about the bytes. The program's headers are still written
 through a sanitiser that removes CR, LF and NUL, so a program cannot split a
 response head.
 
-**What is still not built:** rollback. It needs `apps/ReleaseStore.kt` (T-03),
-which does not exist, so there is no version to roll back to and the gateway
-routes no such path. There is also no *name* in front of the gateway — publishing
-one program to the world at a hostname is a separate decision.
+**Rollback exists, and it is a file operation (T-03).** `apps/ReleaseStore.kt`
+keeps every release as `releases/<version>/` beside a `<version>.json`, with two
+pointer files — `current` and `previous` — that hold one version each. A rollback
+is `POST /v1/apps/{id}/rollback` on the data plane, or `POST /grom/v1/apps/rollback`
+on the loopback plane: the program is stopped,
+`releases/<previous>/` is copied back into `app/` through a staging rename, and
+the two pointers are flipped. No network, no compiler, no rebuild.
+
+The three routes are separated by grant: listing releases
+(`GET /v1/apps/{id}/releases`) needs `apps.read`, a rollback needs
+`apps.control`, and neither is the proxy (`apps.call`). `apps.control` is the one
+scope a paired device can never hold, so a peer can read a program's versions and
+cannot replace the code it runs.
+
+Versions are `MAJOR.MINOR.PATCH` with an optional dotted pre-release tag; the
+grammar is checked before the string becomes a directory name, so `../x` is
+refused as a version rather than as a path. Retention keeps `current`,
+`previous`, and three older **proven** releases (five by default) and reports the
+bytes it reclaimed; it never deletes a release that was stored without being
+marked usable (the `proven` flag). `previous` is written before `current`, so a process that dies in
+between leaves the release that was running as the one `current` names.
+
+There is still no *name* in front of the gateway — publishing one program to the
+world at a hostname is a separate decision.
 
 ## 5.5 Backup, restore, and the wake lock
 

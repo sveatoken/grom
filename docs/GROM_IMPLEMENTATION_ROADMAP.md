@@ -34,24 +34,27 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1V — reaching a phone over the internet, and surviving a kill** | **done (pure)** | `wan/` signed rendezvous claims + `OFFER/ANSWER/CONFIRM` punch signalling + a measurement-based `DIRECT/HOLE_PUNCH/RELAY/NONE` decision (D117); `mailbox/` ciphertext-only envelopes, a deleting file store, and an outbox with dedupe, per-recipient order and ACK/backoff (D118); `sync/` contact book (no in-place key change) and a commutative `StateSync` merge (D119); `telemetry/` `ConnectionState` + a bounded device window, exposed as `reachability`/`telemetry` in `/v1/status` (D120); `store/StoreRecovery` refuses to replace a damaged identity store (D121); `ServerEndpoint` makes local-vs-remote a configuration value (D122); `docs/WAN.md` |
 | **1W — the WAN relay node, and the phone side of it** | **done** | `tools/relay/GromRelay.java` — one JDK 17 program, loopback by default, `--acknowledge-public` for anything else, no Docker/PostgreSQL/systemd (D123); self-certifying mailbox auth (`x-grom-public-key`, key id = hash of the key, nonce remembered after verification, replayed/stale refused) and ciphertext-only stores that delete on ACK and refuse to start empty (D124); `sdk/.../relay/WanRelayClient` on the existing transport/signer/canonical string with an inbox path it cannot point at another node (D125); `AnnounceSequence` makes the publish counter monotone across a clock that moved backwards; `tools/test-relay` (27 checks, real loopback socket) joins `run-gates` and CI |
 | **1X — the menu explains itself, and the explanation is derived from the menu** | **done** | `ui/GuideModel.kt` maps every `MenuModel` key to *what it does / when to use it / what you get*, returns them in menu order and reuses the menu's own title, so the two cannot drift; "How each option works" is the last row in both roles and explains itself; `GuideModelTest` asserts set equality with the menu; the IPC "not bound" text became plain language and its `%1$s` placeholder leak was fixed; D131 |
-| **1Y — the only route to a hosted program** | **done** | `superserver/AppGateway.kt` (decisions) and `superserver/net/LoopbackTransport.kt` (the wire), reached from `SuperRouter.kt` as `/v1/apps/{id}/proxy/*` and from `http/Router.kt` as the operator-only `/grom/v1/apps/{id}/proxy/*`; three separate grants (`apps.read`, `apps.call`, `apps.control`, the last never grantable to a paired device); one loopback socket per request, `Upgrade` refused `501`, Grom's own ports refused `502 PROXY_TARGET_REFUSED`, `Authorization`/`Cookie`/`X-Grom-*` stripped both ways, body and response bounded; `SuperResponse.Raw` keeps a program's own content type; `GatewayTest` (15 cases against a real loopback program) and `AppsRouterTest` (10 cases); S5-R066; D133 |
-| **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`; beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `apps/ReleaseStore.kt`, `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
-| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the seven `/grom/v1/apps/*` routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. Still missing: the release store (T-03), dependency installation, and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
+| **1Y — the only route to a hosted program** | **done** | `superserver/AppGateway.kt` (decisions) and `superserver/net/LoopbackTransport.kt` (the wire), reached from `SuperRouter.kt` as `/v1/apps/{id}/proxy/*` and from `http/Router.kt` as the operator-only `/grom/v1/apps/{id}/proxy/*`; three separate grants (`apps.read`, `apps.call`, `apps.control`, the last never grantable to a paired device); one loopback socket per request, `Upgrade` refused `501`, Grom's own ports refused `502 PROXY_TARGET_REFUSED`, `Authorization`/`Cookie`/`X-Grom-*` stripped both ways, body and response bounded; `SuperResponse.Raw` keeps a program's own content type; `GatewayTest` (15 cases against a real loopback program) and `AppsRouterTest` (13 cases); S5-R066; D133 |
+| **1Z — releases, pointers and rollback** | **done** | `apps/ReleaseStore.kt` — `releases/<v>/` beside a `<v>.json`, `current`/`previous` pointer files, a staging rename for every write, retention that protects current + previous + proven releases and reports reclaimed bytes, and a rollback that copies `releases/<previous>/` back into `app/`; `AndroidAppManager.createRelease/releases/rollback` stop the program before the swap (gated by `AppReleaseManagerTest`); `GET /v1/apps/{id}/releases` (`apps.read`) and `POST /v1/apps/{id}/rollback` (`apps.control`, never peer-grantable) plus three loopback routes; D134, S5-R067 |
+| **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
+| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the ten `/grom/v1/apps/*` routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. Still missing: dependency installation, the deploy transaction (T-11), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
 | **4 — multi-device** | blocked by 3 | `cluster/` — identity/pairing delivered as 1F and the hub as 1G; placement, discovery and a phone-side roster remain |
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.31.0` (versionCode 33). The fifteen gates in `tools/run-gates`
+Current version: `0.32.0` (versionCode 34), which carries **1Z** (T-03). The
+fifteen gates in `tools/run-gates`
 are the baseline; every phase below adds tests, not gates that replace them.
 
-**The next concrete action** is **T-03 (`apps/ReleaseStore.kt`)**, because it is
-the one missing piece that blocks three others at once: a deploy transaction
-(T-11), a rollback action (which the gateway deliberately does not route yet), and
-`retention` in the Phase 2 gate. T-16/T-17 landed as phase 1Y: a hosted program is
-now reachable through the authenticated data plane, on a separate grant, and is
-still not publishable without one. §9 and §10 below record exactly what landed,
-what is deliberately still open, and why.
+**The next concrete action** is **T-04 (`apps/HealthGate.kt`)**, the deploy health
+gate, because T-03 (`apps/ReleaseStore.kt`) landed as phase 1Z: releases, pointer
+files, retention and rollback now exist, so the one thing between "a release is
+stored" and "a release was proven before it became current" is the gate that
+decides `proven`. T-16/T-17 landed as phase 1Y: a hosted program is reachable
+through the authenticated data plane, on a separate grant, and is still not
+publishable without one. §9–§12 below record exactly what landed, what is
+deliberately still open, and why.
 
 ---
 
@@ -197,10 +200,10 @@ proven against a real SSH implementation on the JVM, not on device hardware.
 ### Phase 1B — core hardening — **code-complete (runtime half), not closed**
 
 Phase 1B is **not** the next phase: §1 row 1B records it as `done (runtime half)`,
-and the next concrete action named in §1 is T-03. This section used to say
+and the next concrete action named in §1 is T-04. This section used to say
 `next` while the table below named test classes that do not exist in the tree, so
 a reader could believe eight gates were green when four of them were only planned.
-The table below is the state that is real at `0.31.0`, and it names a file only
+The table below is the state that is real on this tree after 1Z, and it names a file only
 when that file is in the tree.
 
 Entry: Phase 1A green. Deliverables: T-01 … T-09.
@@ -213,14 +216,13 @@ Entry: Phase 1A green. Deliverables: T-01 … T-09.
 | health arithmetic | `AppSupervisorTest` (`apps/AppSupervisor.kt`) | pass, flake, timeout, never-up |
 | status | `SuperStatusDocumentTest` (`superserver/SuperRouter.kt`, `status()`) | additive fields only; `api` unchanged |
 | new invariant | `tools/test-policy` (#25) | fails on a seeded adapter reference outside `adapters/` |
-| releases | **not built** — `apps/ReleaseStore.kt` does not exist (T-03) | — |
+| releases | `ReleaseStoreTest` (`apps/ReleaseStore.kt`) | layout, two pointer files, atomic staging rename, retention (current + previous + proven), rollback by file operation |
 | child process | **not built** — `proc/ChildProcess.kt` does not exist (T-05); the agent keeps its own `agent/NodeAgentProcess.kt` | — |
 | adapter registry | **not built** — `adapters/` does not exist (T-06) | — |
 | scopes | **not built** — `auth/Scope.kt` does not exist (T-07); the only scope model is `cluster/PeerRecord.kt` `PeerScope` | — |
 
-Exit: the five gates that exist are green. 1B **cannot** close while T-03, T-05,
-T-06 and T-07 have no file: the exit criterion is the whole table, not the green
-rows. The old wording ("No device item, so 1B can actually close") described a
+Exit: every gate that exists is green. 1B **cannot** close while T-05, T-06 and
+T-07 have no file: the exit criterion is the whole table, not the green rows. The old wording ("No device item, so 1B can actually close") described a
 plan as if it were a state.
 
 `HealthGateTest` exists but is **not** the deploy gate it is named after here: it
@@ -230,7 +232,7 @@ arithmetic (T-04) is `AppSupervisor` and is gated by `AppSupervisorTest`.
 ### Phase 2 — Application Manager MVP
 
 Entry: 1B closed. That entry condition is **not met today** (see the Phase 1B
-table: T-03, T-05, T-06 and T-07 have no file). Phase 2 has nevertheless been
+table: T-05, T-06 and T-07 have no file). Phase 2 has nevertheless been
 built in parallel, because the tasks that block 1B are not the ones an operator
 needs first. Deliverables: T-10 … T-20, T-38.
 
@@ -243,11 +245,11 @@ needs first. Deliverables: T-10 … T-20, T-38.
 | secrets | `AppSecretsTest` (`apps/AppRegistry.kt`) | sealed at rest; absent from status and logs |
 | backup | `AppBackupTest` | checksummed manifest; all-or-nothing restore |
 | device checklist | §V.5 of the master plan | **cannot be signed without hardware** |
-| deploy transaction | **not built** — `DeployIntegrationTest` and `apps/ReleaseStore.kt` do not exist (T-03, T-11) | — |
+| deploy transaction | **not built** — `DeployIntegrationTest` does not exist (T-11); the store it needs, `apps/ReleaseStore.kt`, landed as T-03 | — |
 | local + HTTPS sources | **not built** — `apps/source/LocalSource.kt` and `apps/source/HttpSource.kt` do not exist (T-12, T-13) | — |
 | Node runtime adapter | **not built** — `apps/runtime/NodeRuntime.kt` does not exist (T-14); the launch contract is `apps/AppLauncher.kt` | — |
 | static host | **not built** — `apps/StaticHost.kt` does not exist (T-15) | — |
-| retention | **not built** — `apps/ReleaseStore.kt` does not exist | — |
+| retention | `ReleaseStoreTest` (`apps/ReleaseStore.kt`) | current + previous + three older proven releases, bytes reclaimed reported, unproven never pruned |
 
 Exit: **closed** only when every row above exists and is green **and** the device
 checklist has been run and recorded in `docs/DEVICES.md`. Until then the release
@@ -1031,13 +1033,13 @@ Tasks closed, each mapped to the class that actually exists:
 
 | Task | Why it is next, and what is missing |
 |---|---|
-| T-03, T-12, T-13 — release store, local and HTTPS sources | A definition points at a directory the operator already filled. There is no "install this artifact" step, and no `npm` on the device (APPS.md §2), so dependencies must arrive vendored |
+| T-12, T-13 — local and HTTPS sources | A definition points at a directory the operator already filled. There is no "install this artifact" step, and no `npm` on the device (APPS.md §2), so dependencies must arrive vendored. T-03 landed as phase 1Z: the store that receives an artifact exists; what is missing is the source that produces one |
 | T-18 — secret sets | **Landed (D128)**: `secretEnv` names are sealed at rest and an unreadable one refuses the start. What is still missing is a UI to *enter* a new value for an existing program (the definition dialog replaces it whole) |
 | T-19 — UI card | **Landed (D126)**: `Meni → Hosted apps`, backed by Binder API 13 |
 | T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
-Gate: `tools/test-policy` **115/115** (#111–#115 new), `docs/APPS.md`.
+Gate: `tools/test-policy` **136/136** (this phase added #111–#115), `docs/APPS.md`.
 
 ---
 
@@ -1071,7 +1073,7 @@ Still open, and why:
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
-Gate: `tools/test-policy` **120/120** (#116–#120 new), `docs/APPS.md`.
+Gate: `tools/test-policy` **136/136** (this phase added #116–#120), `docs/APPS.md`.
 
 ---
 
@@ -1102,7 +1104,7 @@ What the bridge refuses, and the answer it gives:
 | `..`, backslash, control character, leading `//` in the path | `400 BAD_PROXY_PATH` | the path is forwarded verbatim and must still be a path |
 | body over `maxBodyBytes` | `413 PAYLOAD_TOO_LARGE` | checked before connecting |
 | upstream body over the fixed cap | `502 APP_RESPONSE_TOO_LARGE` | a program cannot exhaust server memory through the bridge |
-| `/v1/apps/{id}/rollback` | `404` | T-03 (`apps/ReleaseStore.kt`) is not built, so there is no version to roll back to |
+| `/v1/apps/{id}/rollback` | `200`, or the store's code (`NOTHING_TO_ROLL_BACK`, `RELEASE_STATE_BROKEN`, `RELEASE_SWAP_FAILED`) | T-03 landed as phase 1Z: the swap is a file operation (`apps/ReleaseStore.kt`); the route keeps `apps.control`, the one scope a paired device cannot hold |
 
 `Authorization`, `Cookie` and every `X-Grom-*` are stripped in both directions, and
 a program's `Set-Cookie` is not relayed. A response keeps the program's own
@@ -1112,8 +1114,69 @@ the server, with `Connection: close`, `Cache-Control: no-store`,
 
 **Still open after 1Y:** a *name* in front of the gateway (which program on which
 hostname for which client) — the tunnel or a relay remains how the world reaches
-the data plane; rollback (T-03); and the deploy transaction (T-11).
+the data plane; and the deploy transaction (T-11), which now has a store to finish
+in but still has no source (T-12/T-13) and no gate (T-04).
 
-Gate: `tools/test-policy` **132/132** (#127–#132 new), `GatewayTest` (15 cases
-against a real loopback program), `AppsRouterTest` (10 cases), `docs/APPS.md`
+Gate: `tools/test-policy` **136/136** (1Y added #127–#132), `GatewayTest` (15
+cases against a real loopback program), `AppsRouterTest` (13 cases), `docs/APPS.md`
 §5.4a, `docs/specs/S5-super-server.md` S5-R066.
+
+---
+
+## 12. Releases, pointers and rollback (D134, T-03)
+
+**Landed (2026-11).** Phase 1Z. Before it, a hosted program had exactly one copy
+of its code — `apps/<id>/app/` — and no record of what that copy was. "Roll
+back" had nothing to roll back to, so the data plane refused the route rather
+than promise one.
+
+| piece | file | what it decides |
+|---|---|---|
+| the store | `apps/ReleaseStore.kt` (`ReleaseStore`, `Pointers`, `Release`, `Result`) | which versions exist, which one is live, what retention may delete |
+| the manager | `apps/AndroidAppManager.kt` (`createRelease`, `releases`, `rollback`) | stop before the swap, restart after it, report the two outcomes separately |
+| the plane | `superserver/SuperRouter.kt` (`RELEASES_SEGMENT`, `ROLLBACK_SEGMENT`), `http/Router.kt` (`APP_RELEASES`, `APP_RELEASE`, `APP_ROLLBACK`) | `GET …/releases` under `apps.read`; `POST …/rollback` under `apps.control` |
+| the seam | `superserver/AppGateway.kt` (`releases`, `rollback`), `ServerRuntime.kt` (`hostedApps`) | a router that has no manager answers `APPS_NOT_AVAILABLE`, never an invented version |
+
+The layout it adds:
+
+```
+apps/<id>/
+  app/                 the live copy the launcher runs (unchanged)
+  releases/
+    <version>/         a stored snapshot of some `app/`
+    <version>.json     proven, createdAtMs, bytes, files
+  current              one version, written last
+  previous             one version, written last
+```
+
+What the store refuses, and the answer it gives:
+
+| refused | answer | why |
+|---|---|---|
+| a version that is not `MAJOR.MINOR.PATCH[-tag]` | `BAD_RELEASE_VERSION` | a version becomes a directory name, so `../x` must be refused as a shape, not as a path |
+| a version that is already stored | `RELEASE_EXISTS` | two releases cannot share one directory, and silently overwriting one is worse |
+| code that holds a symlink | `RELEASE_UNSAFE_FILE` | a link can point outside the program's directory, so it is neither measured nor copied |
+| a tree over 20 000 files or 512 MiB | `RELEASE_TOO_LARGE` | a release is not a backup of the world; the cap is checked while walking |
+| less free space than the copy plus 256 MiB | `INSUFFICIENT_SPACE` | a release that fills the disk takes the server down with it |
+| a rollback with no previous release | `NOTHING_TO_ROLL_BACK` | the first release has no earlier one, and that is a normal state |
+| a pointer that names a missing release | `RELEASE_STATE_BROKEN` | the store reports a broken pointer instead of guessing a different version (the D121 rule) |
+
+The two properties the tests assert:
+
+- **`previous` is written before `current`.** A process that dies between the two
+  leaves the release that was running as the one `current` names; the new one
+  exists but is not live.
+- **Retention never deletes `current`, `previous`, or an unproven release.** It
+  keeps the current one, the previous one, and three older proven ones (five by
+  default), and it reports the bytes it reclaimed.
+
+Rollback is a file operation, not a rebuild: the program is stopped,
+`releases/<previous>/` is copied into `app/` through a staging rename, the two
+pointers are flipped, and the program is started again. No network, no compiler.
+A start that fails after the swap is reported **beside** the rollback, not folded
+into it: the version did change, and hiding that would hide which one is on disk.
+
+Gate: `tools/test-policy` **136/136** (1Z added #133–#136), `ReleaseStoreTest`
+(23 cases on the JVM), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
+(13 cases), `RouterTest` (`AppsRoutesTest` adds the three control-plane routes),
+`docs/APPS.md` §5.4a, `docs/specs/S5-super-server.md` S5-R067.

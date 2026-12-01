@@ -199,9 +199,9 @@ was copied. If code is ever borrowed, §R.5 applies.
 | keep | lands in | must not be carried over |
 |---|---|---|
 | Foreground service owns the lifetime | `service/GromService.kt` `[SHIPPED]` | a second "agent supervisor" inside the agent |
-| Release directories + stable port | `apps/PortAllocator.kt` → built as `apps/AppPorts.kt` `[SHIPPED]`; `apps/ReleaseStore.kt` `[PLANNED]` | version-suffixed ports or URLs |
+| Release directories + stable port | `apps/PortAllocator.kt` → built as `apps/AppPorts.kt` `[SHIPPED]`; `apps/ReleaseStore.kt` `[SHIPPED]` (T-03, D134) | version-suffixed ports or URLs |
 | Health-gated cutover | `apps/AppSupervisor.kt` (health arithmetic) `[SHIPPED]`; `apps/HealthGate.kt` for a deploy `[PLANNED]` | a single probe deciding a deploy |
-| Five releases for rollback | `apps/ReleaseStore.kt` `[PLANNED]` | unbounded retention on a 32 GB phone |
+| Five releases for rollback | `apps/ReleaseStore.kt` `[SHIPPED]` — current + previous + three older proven releases, pruned oldest-first, bytes reclaimed reported | unbounded retention on a 32 GB phone |
 | Ed25519 pairing, signed requests | `cluster/NodeIdentity.kt`, `cluster/Pairing.kt` `[SHIPPED]` (D70–D75) | implicit trust on first sight |
 | Keystore-sealed secrets | `store/SecretBox.kt` `[SHIPPED]` | a plaintext fallback when the key is gone |
 | mDNS discovery | `cluster/Discovery.kt` `[PLANNED]` — no `NsdManager` call exists | discovery treated as authentication |
@@ -324,7 +324,7 @@ repository is built on (§0.3).
 | subsystem | responsibility | today | new code | durable state | status |
 |---|---|---|---|---|---|
 | **Device identity** | stable local node id + Ed25519 identity key, nothing from hardware | `cluster/NodeIdentity.kt` `[SHIPPED]` | — | `identity.json` (public), Keystore-sealed seed | done |
-| **App manager** | install, version, deploy, roll back, uninstall | `apps/AndroidAppManager.kt` — install/uninstall/start/stop/restart/backup | `apps/ReleaseStore.kt` (versions, rollback) | `apps/<id>/` | partial |
+| **App manager** | install, version, deploy, roll back, uninstall | `apps/AndroidAppManager.kt` — install/uninstall/start/stop/restart/backup; `apps/ReleaseStore.kt` — releases, pointers, retention, rollback | the deploy transaction (`DeployIntegrationTest`, T-11) | `apps/<id>/` | partial |
 | **Service manager** | supervise children, restart policy, dependency order, shutdown | `apps/AppSupervisor.kt` `[SHIPPED]` | `apps/DependencyGraph.kt` | in memory + `state.json` | partial |
 | **Process supervision** | spawn, capture stdout, timeouts, kill the group | `agent/NodeAgentProcess.kt` `[SHIPPED]`, `apps/AndroidAppManager.kt` `[SHIPPED]` | generic `proc/ChildProcess.kt` | none | partial |
 | **Ports** | allocate, reserve, collide, bind loopback | fixed 47001/47002 plus automatic bands `47003..47099` (data plane), `47100..47199` (control), `47200..47299` (programs); `apps/AppPorts.kt` `[SHIPPED]` | — | remembered per program | done |
@@ -335,7 +335,7 @@ repository is built on (§0.3).
 | **API** | two planes, versioned, bounded | `http/`, `superserver/` `[SHIPPED]`; `/grom/v1/apps/*` and `/v1/apps/*` incl. `{id}/proxy/*` `[SHIPPED]` | per-app `app.state`/`app.health` events | none | partial |
 | **Authz** | token, sessions, signatures, roles, scopes | token + sessions + signatures `[SHIPPED]`; scopes live in `cluster/PeerRecord.kt` `PeerScope` `[SHIPPED]` | `auth/Scope.kt` (a general role model) | credential records | partial |
 | **Backup** | export, encrypt, import, verify | per program: `apps/AppBackup.kt` `[SHIPPED]` (SHA-256 manifest, unencrypted) | `backup/` (server-wide AEAD container) | archives | partial |
-| **Recovery** | quarantine clear, rollback, restore, cold rebuild | quarantine reset `[SHIPPED]`; per-program `apps/AppBackup.kt` restore `[SHIPPED]` | rollback (needs `ReleaseStore.kt`) | derived from files | partial |
+| **Recovery** | quarantine clear, rollback, restore, cold rebuild | quarantine reset `[SHIPPED]`; per-program `apps/AppBackup.kt` restore `[SHIPPED]`; rollback `[SHIPPED]` (T-03) | cold rebuild after process death | derived from files | partial |
 | **Networking** | bind policy, LAN address choice, exposure doc | `BindPolicy`, `SuperBindPolicy` `[SHIPPED]`; `superserver/AppGateway.kt` `[SHIPPED]` | nothing else | config only | done |
 | **Adapter management** | register, enable, configure, health, version check | `PluginRegistry`, 2 plugins `[SHIPPED]` | `adapters/AdapterRegistry.kt` | `adapters.json` | partial |
 
@@ -1519,18 +1519,20 @@ export; no websocket is opened and no tunnel started (D52, S5-R032), and a
 reference-only change is applied in place without rebuilding the listener
 (D54, S5-R034). **1B core hardening is partly built, and is not the next task**:
 `apps/AppSpec.kt` (manifest schema and validator), `apps/AppPorts.kt` (port
-allocator), `apps/AppSupervisor.kt` (health arithmetic) and the scope model as
-`cluster/PeerRecord.kt` `PeerScope` exist; the release layout
-(`apps/ReleaseStore.kt`, T-03), the child-process abstraction
+allocator), `apps/AppSupervisor.kt` (health arithmetic), the release layout
+(`apps/ReleaseStore.kt`, T-03) and the scope model as
+`cluster/PeerRecord.kt` `PeerScope` exist; the child-process abstraction
 (`proc/ChildProcess.kt`, T-05) and the adapter registry (`adapters/`, T-06) have
-no file. The roadmap's §1 names T-03 as the next concrete action.
+no file. The roadmap's §1 names T-04 (the deploy health gate) as the next
+concrete action.
 
 Gate: `tools/run-gates` **15/15**, plus `AppSpecTest`, `AppPortsTest`,
 `AppSupervisorTest`, `AppSecretsTest` and `PairingTest`, plus the
 `tools/test-policy` invariants for the adapter/import rule (R6) and the scope
-check. `AppManifestTest`, `PortAllocatorTest`, `ScopeTest` and `ReleaseStoreTest`
-are **not written**, because the classes they were named after have no file under
-those names; the gates above are the ones that run.
+check. `AppManifestTest`, `PortAllocatorTest` and `ScopeTest` are **not written**,
+because the classes they were named after have no file under those names;
+`ReleaseStoreTest` **is** written (T-03), and the gates above are the ones that
+run.
 
 ### T.2 Phase 2 — the first server
 
@@ -1598,8 +1600,8 @@ Numbered, file-level, in dependency order. "Gate" names the check that proves it
 |---|---|---|---|
 | T-01 ✅ | manifest class, parser, validator with stable refusal codes | `apps/AppSpec.kt` (`AppSpec`, `AppSpecValidator`) | `AppSpecTest` (the refusal codes, and one accept) |
 | T-02 ✅ | port reservation and allocation in `47200..47299` (**not** `47100..47199`, which is the automatic control-port band) | `apps/AppPorts.kt` | `AppPortsTest` incl. exhaustion and collision |
-| T-03 | release layout, pointer files, retention, atomic staging rename | `apps/ReleaseStore.kt` — **not built** | `ReleaseStoreTest` — **not written** |
-| T-04 ✅ | health arithmetic (N passes, grace, timeout); the *deploy* gate is still T-03 work | `apps/AppSupervisor.kt` (health intervals, unhealthy threshold); `apps/HealthGate.kt` — **not built** | `AppSupervisorTest` (pass, flake, timeout, never-up) |
+| T-03 ✅ | release layout, pointer files, retention, atomic staging rename | `apps/ReleaseStore.kt`; manager wiring in `apps/AndroidAppManager.kt` | `ReleaseStoreTest` (23 cases), `AppReleaseManagerTest` (5 cases) |
+| T-04 ◐ | health arithmetic (N passes, grace, timeout) is built; the *deploy* gate `apps/HealthGate.kt` is **not** | `apps/AppSupervisor.kt` (health intervals, unhealthy threshold); `apps/HealthGate.kt` — **not built** | `AppSupervisorTest` (pass, flake, timeout, never-up); the deploy gate has no test yet |
 | T-05 | child-process abstraction: env from scratch, stdin line, line ring, group kill | `proc/ChildProcess.kt`, extracted from `agent/NodeAgentProcess.kt` | `ChildProcessTest`, `tools/test-agent` still green |
 | T-06 | adapter registry, `RuntimeAdapter`, `LaunchPlan` | `adapters/AdapterRegistry.kt`, `adapters/RuntimeAdapter.kt` | `AdapterRegistryTest` (dup id, API mismatch, permission refusal) |
 | T-07 | scope model and the single `authorize(role, scope)` | `auth/Scope.kt` | `ScopeTest`, new static invariant |
@@ -1611,13 +1613,13 @@ Numbered, file-level, in dependency order. "Gate" names the check that proves it
 | # | task | files | gate |
 |---|---|---|---|
 | T-10 ✅ | app supervisor: state machine, crash window, backoff, quarantine | `apps/AppSupervisor.kt` | `AppSupervisorTest` |
-| T-11 ◐ | application manager: install, uninstall; the deploy transaction is T-03 | `apps/AndroidAppManager.kt` | `AppsModelTest`; `DeployIntegrationTest` — **not written** |
+| T-11 ◐ | application manager: install, uninstall; the deploy transaction is still missing (it needs T-04 and T-12/T-13) | `apps/AndroidAppManager.kt` | `AppsModelTest`; `DeployIntegrationTest` — **not written** |
 | T-12 | deploy source: directory and ZIP through the system picker | `apps/source/LocalSource.kt` | `LocalSourceTest` |
 | T-13 | deploy source: HTTPS archive, operator URL, no redirects, size cap | `apps/source/HttpSource.kt` | `HttpSourceTest` (raw-socket fixture, as in `HttpJsonClientTest`) |
 | T-14 | Node runtime adapter promoting the current launch contract | `apps/runtime/NodeRuntime.kt` | `NodeRuntimeTest`, agent suite unchanged |
 | T-15 | static site handler: traversal refusal, MIME allow-list | `apps/StaticHost.kt` | `StaticHostTest` |
 | T-16 ✅ | data-plane gateway `/v1/apps/{id}/proxy/*` | `superserver/AppGateway.kt` | `GatewayTest` |
-| T-17 ✅ | app routes (`GET /v1/apps`, control actions, logs) on the data plane and the loopback proxy on the control plane; rollback waits for T-03 | `superserver/SuperRouter.kt`, `http/Router.kt` | `SuperServerIntegrationTest`, `GatewayTest` |
+| T-17 ✅ | app routes (`GET /v1/apps`, control actions, logs, `GET …/releases`, `POST …/rollback`) on the data plane and the loopback proxy on the control plane | `superserver/SuperRouter.kt`, `http/Router.kt` | `SuperServerIntegrationTest`, `GatewayTest`, `AppsRouterTest` |
 | T-18 ✅ | per-app sealed secrets (sealed at rest, never in `status` or logs; *not* delivered on stdin — the launch contract builds the environment in `apps/AppLayout.kt`) | `apps/AppRegistry.kt`, `apps/AppLayout.kt`, `store/AndroidKeystoreSecretBox.kt` | `AppSecretsTest` |
 | T-19 | operator surface: apps card (list, state, deploy, rollback, logs) | `GromActivity.kt`, `ui/Views.kt` | lint + a pure UI-state test |
 | T-20 | fixture application for tests (tiny HTTP server run by the test JVM) | `app/src/test/.../fixtures/FixtureApp.java` | used by T-11…T-17 |

@@ -615,5 +615,28 @@ The proxy MUST:
 - keep the program's own `Content-Type` and body bytes, and never force
   `application/json`.
 
-Rollback MUST NOT be routed while there is no release store: the gateway exposes
-no path that needs a version that does not exist.
+### S5-R067 — releases and rollback are a file operation (D134, T-03)
+
+Once a release store exists, rollback MUST be routed, and it MUST be a file
+operation rather than a rebuild:
+
+- `GET /v1/apps/{id}/releases` MUST require `apps.read` and return the stored
+  versions, the `current` and `previous` pointers, and each release's size and
+  `proven` flag — never a path inside the program's tree;
+- `POST /v1/apps/{id}/rollback` MUST require `apps.control`, the one scope a
+  paired device cannot hold, and MUST answer the store's own code
+  (`NOTHING_TO_ROLL_BACK`, `RELEASE_STATE_BROKEN`, `RELEASE_SWAP_FAILED`) rather
+  than a generic failure;
+- the store MUST validate a version against a `MAJOR.MINOR.PATCH[-tag]` grammar
+  **before** the string becomes a directory name, and MUST refuse a symbolic
+  link anywhere in a release tree instead of copying it;
+- every write MUST land through a staging name and one `renameTo`, so a
+  half-copied release is never visible under its final name;
+- `previous` MUST be written before `current`, so a process that dies between
+  the two leaves the release that was running as the one `current` names;
+- retention MUST keep the current release, the previous release, and older
+  **proven** releases only, MUST never delete an unproven one, and MUST report
+  the bytes it reclaimed;
+- the control plane MUST expose the same release surface on the loopback plane
+  (`/grom/v1/apps/releases`, `/grom/v1/apps/release`, `/grom/v1/apps/rollback`)
+  so an operator is not forced through the data plane.
