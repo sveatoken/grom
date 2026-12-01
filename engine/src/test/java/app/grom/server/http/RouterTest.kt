@@ -280,6 +280,21 @@ class AppsRoutesTest {
             lastRestore = body
             return mapOf("ok" to true)
         }
+        var lastReleaseId: String? = null
+        var lastReleaseBody: String? = null
+        var lastRollbackBody: String? = null
+        override fun appReleases(id: String): Map<String, Any?> {
+            lastReleaseId = id
+            return mapOf("ok" to true, "id" to id, "current" to "1.0.0", "releases" to emptyList<Any?>())
+        }
+        override fun appCreateRelease(body: String): Map<String, Any?> {
+            lastReleaseBody = body
+            return mapOf("ok" to true, "version" to "1.1.0")
+        }
+        override fun appRollback(body: String): Map<String, Any?> {
+            lastRollbackBody = body
+            return mapOf("ok" to true, "current" to "1.0.0")
+        }
     }
 
     private fun request(
@@ -366,5 +381,42 @@ class AppsRoutesTest {
     fun `a read-only route rejects the wrong method`() {
         val response = Router(Api()).handle(request("POST", "/grom/v1/apps"))
         assertEquals(405, response.status)
+    }
+
+    @Test
+    fun `releases are read by id and reach the api`() {
+        val api = Api()
+        val router = Router(api)
+        assertEquals(401, router.handle(request("GET", "/grom/v1/apps/releases", token = null)).status)
+        val response = router.handle(
+            request("GET", "/grom/v1/apps/releases", query = mapOf("id" to "wallet-api"))
+        )
+        assertEquals(200, response.status)
+        assertEquals("wallet-api", api.lastReleaseId)
+        assertTrue(response.body.contains("1.0.0"))
+    }
+
+    @Test
+    fun `a release is recorded and a rollback requested through the control plane`() {
+        val api = Api()
+        val router = Router(api)
+        val recorded = router.handle(
+            request("POST", "/grom/v1/apps/release", body = "{\"id\":\"wallet-api\",\"version\":\"1.1.0\"}")
+        )
+        assertEquals(200, recorded.status)
+        assertTrue(api.lastReleaseBody!!.contains("1.1.0"))
+
+        val rolledBack = router.handle(
+            request("POST", "/grom/v1/apps/rollback", body = "{\"id\":\"wallet-api\"}")
+        )
+        assertEquals(200, rolledBack.status)
+        assertTrue(api.lastRollbackBody!!.contains("wallet-api"))
+    }
+
+    @Test
+    fun `a release without an id is a code, not a default`() {
+        val response = Router(Api()).handle(request("GET", "/grom/v1/apps/releases"))
+        assertEquals(400, response.status)
+        assertTrue(response.body.contains("BAD_REQUEST"))
     }
 }

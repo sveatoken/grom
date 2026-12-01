@@ -340,6 +340,10 @@ class ServerRuntime(
 
         override fun control(id: String, action: String): Map<String, Any?> =
             appAction(id, action)
+
+        override fun releases(id: String): Map<String, Any?> = appReleases(id)
+
+        override fun rollback(id: String): Map<String, Any?> = appRollbackAction(id)
     }
 
     /** The catalogue the router may publish: ids, state and ports, no paths. */
@@ -1768,6 +1772,57 @@ class ServerRuntime(
 
     override fun appLogs(id: String, limit: Int): Map<String, Any?> = synchronized(lock) {
         appManager?.logs(id, limit) ?: mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+    }
+
+    // ------------------------------------------------------------------ releases
+
+    /** T-03: which versions exist, and which one is current. */
+    override fun appReleases(id: String): Map<String, Any?> = synchronized(lock) {
+        appManager?.releases(id) ?: mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+    }
+
+    /**
+     * T-03: records the installed code as a release.
+     *
+     * The version is the body's `version` and nothing else — not a path, not a
+     * timestamp, not a guess. The store validates it again before it becomes a
+     * directory name.
+     */
+    override fun appCreateRelease(body: String): Map<String, Any?> = synchronized(lock) {
+        val manager = appManager ?: return@synchronized mapOf("ok" to false, "code" to "APPS_NOT_RUNNING")
+        val parsed = app.grom.server.http.JsonParser.parseObjectOrNull(body)
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val id = parsed["id"] as? String
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val version = parsed["version"] as? String
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val result = manager.createRelease(id, version)
+        if (result["ok"] == true) safeAudit("apps.release", id)
+        result
+    }
+
+    /** T-03: the control-plane rollback, same action as the data-plane route. */
+    override fun appRollback(body: String): Map<String, Any?> = synchronized(lock) {
+        val manager = appManager ?: return@synchronized mapOf("ok" to false, "code" to "APPS_NOT_RUNNING")
+        val parsed = app.grom.server.http.JsonParser.parseObjectOrNull(body)
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val id = parsed["id"] as? String
+            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+        rollbackLocked(manager, id)
+    }
+
+    /** The one rollback path, shared by both planes, so they audit the same way. */
+    private fun rollbackLocked(manager: AndroidAppManager, id: String): Map<String, Any?> {
+        val result = manager.rollback(id)
+        if (result["ok"] == true) safeAudit("apps.rollback", id)
+        return result
+    }
+
+    /** The data plane's rollback seam (T-03); the control plane calls [appRollback]. */
+    private fun appRollbackAction(id: String): Map<String, Any?> = synchronized(lock) {
+        val manager = appManager
+            ?: return@synchronized mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+        rollbackLocked(manager, id)
     }
 
     /**

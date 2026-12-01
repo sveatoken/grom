@@ -41,6 +41,26 @@ interface AppGatewayPort {
     fun control(id: String, action: String): Map<String, Any?> =
         mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_AVAILABLE")
 
+    /**
+     * The stored releases of one program, and which one is current (T-03).
+     *
+     * Read-only and address-free: versions, sizes and pointers, never a path
+     * inside the program's tree.
+     */
+    fun releases(id: String): Map<String, Any?> =
+        mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_AVAILABLE")
+
+    /**
+     * The rollback action, separate from [control] on purpose.
+     *
+     * [control] words are lifecycle words that any implementation may ignore;
+     * a rollback replaces the code a program runs, so an implementation that
+     * has no release store must answer "not available" rather than fall through
+     * to a start or a restart.
+     */
+    fun rollback(id: String): Map<String, Any?> =
+        mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_AVAILABLE")
+
     companion object {
 
         /** Used when the runtime installed no manager (the peripheral role). */

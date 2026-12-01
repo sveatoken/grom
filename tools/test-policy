@@ -906,6 +906,35 @@ check "a program is proxied only while its process is alive" \
 check "the control plane proxies through the same gateway and keeps the bytes" \
   bash -c 'grep -q "APP_PROXY_PREFIX" engine/src/main/java/app/grom/server/http/Router.kt && grep -q "fun appProxy" engine/src/main/java/app/grom/server/http/Router.kt && grep -q "controlGateway.proxy" engine/src/main/java/app/grom/server/ServerRuntime.kt && grep -q "response.contentType" engine/src/main/java/app/grom/server/superserver/SuperServer.kt && grep -q "bodyBytes" engine/src/main/java/app/grom/server/http/LoopbackHttpServer.kt'
 
+# 133. The release store exists, and rollback is a real route guarded by the
+#      control scope (T-03). A route that answers 404 "because there is nothing
+#      to roll back to" is honest; a route that exists without `apps.control`
+#      would let a paired device replace the code the operator runs.
+check "the release store exists and rollback is a real operator-only route" \
+  bash -c 'S=engine/src/main/java/app/grom/server/apps/ReleaseStore.kt && R=engine/src/main/java/app/grom/server/superserver/SuperRouter.kt && test -f "$S" && grep -q "object ReleaseStore" "$S" && grep -q "ROLLBACK_SEGMENT" "$R" && grep -q "hosted.rollback" "$R" && A=$(awk "/if \(tail == ROLLBACK_SEGMENT\)/{f=1} f{print} f&&/^        }$/{exit}" "$R") && test -n "$A" && printf "%s" "$A" | grep -q "APPS_CONTROL" && ! grep -q "Rollback is deliberately absent" "$R"'
+
+# 134. `previous` is written before `current`, and retention protects the
+#      current release, the previous one, and anything that never proved itself
+#      (T-03). Losing `previous` costs the rollback; the wrong order costs the
+#      release that was running when the process died.
+check "a release pointer is written last, and retention protects what it must" \
+  bash -c 'S=engine/src/main/java/app/grom/server/apps/ReleaseStore.kt && C=$(awk "/fun commit\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && P=$(printf "%s" "$C" | grep -n "writePointer(previousFile" | head -1 | cut -d: -f1) && N=$(printf "%s" "$C" | grep -n "writePointer(currentFile" | head -1 | cut -d: -f1) && test -n "$P" && test -n "$N" && test "$P" -lt "$N" && W=$(awk "/private fun switchTo\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && PW=$(printf "%s" "$W" | grep -n "writePointer(previousFile" | head -1 | cut -d: -f1) && NW=$(printf "%s" "$W" | grep -n "writePointer(currentFile" | head -1 | cut -d: -f1) && test -n "$PW" && test -n "$NW" && test "$PW" -lt "$NW" && T=$(awk "/fun retain\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && printf "%s" "$T" | grep -q "pointers.current" && printf "%s" "$T" | grep -q "pointers.previous" && printf "%s" "$T" | grep -q "it.proven"'
+
+# 135. A version is a grammar, not a path, and the store follows no symlink
+#      (T-03). `releaseDir` builds a directory name from the string, so the
+#      shape check must exist before anything else, and a link must be refused
+#      rather than copied out of the program's directory.
+check "a release version cannot be a path and a symlink is never followed" \
+  bash -c 'S=engine/src/main/java/app/grom/server/apps/ReleaseStore.kt && grep -q "VERSION_PATTERN: Regex" "$S" && grep -q "fun isValidVersion(version: String): Boolean = VERSION_PATTERN.matches(version)" "$S" && test "$(grep -c "if (!isValidVersion(version)) return Result.Refused(Codes.BAD_VERSION)" "$S")" -ge 3 && grep -q "Files.isSymbolicLink" "$S" && X=$(awk "/private fun scan\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && printf "%s" "$X" | grep -q "isSymlink" && Y=$(awk "/private fun copy\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && printf "%s" "$Y" | grep -q "isSymlink"'
+
+# 136. The manager stops a program before it swaps the code underneath it, and
+#      the gateway seam exposes the release surface (T-03). Rewriting `app/`
+#      while the process that was started from it still runs is how a restart
+#      becomes an unexplainable crash.
+check "a rollback stops the program first, and the seam exposes releases" \
+  bash -c 'A=engine/src/main/java/app/grom/server/apps/AndroidAppManager.kt && B=$(awk "/fun rollback\(id: String\)/{f=1} f{print} f&&/^    }$/{exit}" "$A") && S=$(printf "%s" "$B" | grep -n "stop(id)" | head -1 | cut -d: -f1) && L=$(printf "%s" "$B" | grep -n "ReleaseStore.rollback" | head -1 | cut -d: -f1) && test -n "$S" && test -n "$L" && test "$S" -lt "$L" && G=engine/src/main/java/app/grom/server/superserver/AppGateway.kt && grep -q "fun releases(id: String)" "$G" && grep -q "fun rollback(id: String)" "$G" && grep -q "override fun releases(id: String)" engine/src/main/java/app/grom/server/ServerRuntime.kt && grep -q "override fun rollback(id: String)" engine/src/main/java/app/grom/server/ServerRuntime.kt'
+
+
 echo
 TOTAL=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ]; then

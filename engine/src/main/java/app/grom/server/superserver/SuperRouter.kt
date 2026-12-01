@@ -273,21 +273,25 @@ class SuperRouter(
     // ------------------------------------------------------------------ routes
 
     /**
-     * The hosted-program surface (T-16, T-17, D133).
+     * The hosted-program surface (T-16, T-17, T-03, D133).
      *
-     * Three shapes, and each one needs a different grant:
+     * Four shapes, and each one needs a different grant:
      *
      * | path | scope |
      * |---|---|
      * | `GET /v1/apps` | `apps.read` |
      * | `GET /v1/apps/{id}` | `apps.read` |
+     * | `GET /v1/apps/{id}/releases` | `apps.read` |
      * | `GET /v1/apps/{id}/logs` | `apps.control` |
      * | `POST /v1/apps/{id}/{start,stop,restart,reset}` | `apps.control` |
+     * | `POST /v1/apps/{id}/rollback` | `apps.control` |
      * | any method `/v1/apps/{id}/proxy/<path>` | `apps.call` |
      *
-     * Rollback is deliberately absent: it needs `apps/ReleaseStore.kt`, which
-     * does not exist, so there is nothing to roll back *to*. A route that always
-     * answered `501` would be a promise the tree cannot keep.
+     * Rollback is a control action and needs `apps.control`, the one scope a
+     * paired device can never hold (D133): using a program is a call, but
+     * replacing the code it runs is a decision only the operator makes. Listing
+     * releases is a read, because it exposes versions and sizes and nothing a
+     * `apps.read` holder may not see.
      */
     private fun appRoute(
         path: String,
@@ -322,6 +326,18 @@ class SuperRouter(
             // Every method is proxied, including HEAD and DELETE: the gateway is
             // a bridge, not an allow-list, and the program decides what it does.
             return bridge.proxy(id, tail.removePrefix("/proxy"), request)
+        }
+
+        if (tail == RELEASES_SEGMENT) {
+            if (!hasScope(principal, PeerScope.APPS_READ)) return scopeRequired()
+            if (request.method != "GET") return methodNotAllowed(request.method, "GET")
+            return json(200, hosted.releases(id))
+        }
+
+        if (tail == ROLLBACK_SEGMENT) {
+            if (!hasScope(principal, PeerScope.APPS_CONTROL)) return scopeRequired()
+            if (request.method != "POST") return methodNotAllowed(request.method, "POST")
+            return json(200, hosted.rollback(id))
         }
 
         if (tail == "/logs") {
@@ -803,6 +819,10 @@ class SuperRouter(
 
         /** The one segment that means "proxy to this program's own port". */
         const val PROXY_SEGMENT: String = "/proxy"
+
+        /** T-03: the stored versions of one program, and the rollback action. */
+        const val RELEASES_SEGMENT: String = "/releases"
+        const val ROLLBACK_SEGMENT: String = "/rollback"
 
         /** The exact control words; anything else is `404`, never a default. */
         val CONTROL_ACTIONS: Set<String> = setOf("start", "stop", "restart", "reset")

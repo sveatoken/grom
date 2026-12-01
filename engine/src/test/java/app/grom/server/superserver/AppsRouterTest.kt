@@ -50,6 +50,21 @@ class AppsRouterTest {
             controls.add("$id:$action")
             return mapOf("ok" to true, "id" to id, "action" to action)
         }
+        val rollbacks = mutableListOf<String>()
+        override fun releases(id: String): Map<String, Any?> = mapOf(
+            "ok" to true,
+            "id" to id,
+            "current" to "1.1.0",
+            "previous" to "1.0.0",
+            "releases" to listOf(
+                mapOf("version" to "1.1.0", "proven" to true),
+                mapOf("version" to "1.0.0", "proven" to true)
+            )
+        )
+        override fun rollback(id: String): Map<String, Any?> {
+            rollbacks.add(id)
+            return mapOf("ok" to true, "id" to id, "current" to "1.0.0", "previous" to "1.1.0")
+        }
     }
 
     private val hosted = FakeHosted()
@@ -196,12 +211,49 @@ class AppsRouterTest {
         assertTrue(hosted.controls.isEmpty())
     }
 
+    // ------------------------------------------------------------------ releases
+
     @Test
-    fun `rollback is not a route, because there is nothing to roll back to`() {
+    fun `listing releases is a read, not a lifecycle decision`() {
+        val readOnly = router(setOf(PeerScope.APPS_READ))
+            .handle(signed(peerSeed, "/v1/apps/demo/releases", "apps-020"), "peer")
+        assertEquals(200, (readOnly as SuperResponse.Json).status)
+        assertEquals("1.1.0", body(readOnly)["current"])
+        assertEquals(2, (body(readOnly)["releases"] as List<*>).size)
+
+        val denied = router(setOf(PeerScope.APPS_CALL))
+            .handle(signed(peerSeed, "/v1/apps/demo/releases", "apps-021"), "peer")
+        assertEquals(403, (denied as SuperResponse.Json).status)
+        assertEquals("SCOPE_REQUIRED", code(denied))
+    }
+
+    @Test
+    fun `a paired device can read releases and cannot roll one back`() {
+        val peer = router(setOf(PeerScope.APPS_READ, PeerScope.APPS_CALL))
+            .handle(signed(peerSeed, "/v1/apps/demo/rollback", "apps-022", "POST"), "peer")
+        assertEquals(403, (peer as SuperResponse.Json).status)
+        assertEquals("SCOPE_REQUIRED", code(peer))
+        assertTrue(hosted.rollbacks.isEmpty())
+    }
+
+    @Test
+    fun `an operator may roll a program back`() {
         val response = router(emptySet())
-            .handle(signed(operatorSeed, "/v1/apps/demo/rollback", "apps-011", "POST"), "op")
-        assertEquals(404, (response as SuperResponse.Json).status)
-        assertEquals("NOT_FOUND", code(response))
+            .handle(signed(operatorSeed, "/v1/apps/demo/rollback", "apps-023", "POST"), "op")
+        assertEquals(200, (response as SuperResponse.Json).status)
+        assertEquals(listOf("demo"), hosted.rollbacks)
+        assertEquals("1.0.0", body(response)["current"])
+    }
+
+    @Test
+    fun `rollback needs POST, and releases need GET`() {
+        val wrongMethod = router(emptySet())
+            .handle(signed(operatorSeed, "/v1/apps/demo/rollback", "apps-024", "GET"), "op")
+        assertEquals(405, (wrongMethod as SuperResponse.Json).status)
+
+        val postToRead = router(emptySet())
+            .handle(signed(operatorSeed, "/v1/apps/demo/releases", "apps-025", "POST"), "op")
+        assertEquals(405, (postToRead as SuperResponse.Json).status)
     }
 
     @Test

@@ -202,6 +202,122 @@ class AndroidAppManager(
         }
     }
 
+    // ------------------------------------------------------------------ releases
+
+    /**
+     * The stored releases and the two pointers (T-03).
+     *
+     * Reading this never touches a running process: it lists directories and
+     * two small files, so the operator can see what a rollback would do before
+     * asking for one.
+     */
+    fun releases(id: String): Map<String, Any?> = synchronized(lock) {
+        if (registry.get(id) == null) return@synchronized error("UNKNOWN_APP", id)
+        val layout = AppLayout(rootDir, id)
+        val pointers = ReleaseStore.pointers(layout)
+        linkedMapOf(
+            "ok" to true,
+            "id" to id,
+            "current" to pointers.current,
+            "previous" to pointers.previous,
+            "broken" to pointers.broken,
+            "retain" to ReleaseStore.DEFAULT_RETAIN,
+            "releases" to ReleaseStore.releases(layout).map { release ->
+                linkedMapOf(
+                    "version" to release.version,
+                    "bytes" to release.bytes,
+                    "files" to release.files,
+                    "proven" to release.proven,
+                    "createdAtMs" to release.createdAtMs
+                )
+            }
+        )
+    }
+
+    /**
+     * Records the code that is installed right now as release [version].
+     *
+     * The program is stopped for the copy and restarted afterwards when it was
+     * running: a snapshot of a directory being written is a torn snapshot, and
+     * "the release is subtly different from what ran" is the worst possible
+     * outcome for the thing a rollback depends on.
+     *
+     * It calls the store with `proven = true`, which asserts exactly what the
+     * operator asserted by choosing to record this code: "what is installed is
+     * good enough to return to." It is **not** a measured health result — the
+     * health gate of T-04 is a separate step and does not exist yet, so a
+     * candidate that has not been probed must not be recorded this way.
+     */
+    fun createRelease(id: String, version: String): Map<String, Any?> {
+        val spec = registry.get(id) ?: return error("UNKNOWN_APP", id)
+        val layout = AppLayout(rootDir, id)
+        // A release of a program whose entry point is not there is a record of
+        // nothing; the store cannot know the entry, so the manager checks it.
+        if (!layout.entryFile(spec).isFile) return error(AppCodes.ENTRY_MISSING, id)
+        val wasRunning = isAlive(id)
+        if (wasRunning) stop(id)
+        val result = ReleaseStore.create(layout, version, clock(), proven = true)
+        val started = if (wasRunning) start(id) else null
+        return releaseResult(id, "created", result, started)
+    }
+
+    /**
+     * Rolls one program back to its previous release (T-03).
+     *
+     * The program is stopped before the files are replaced and started again
+     * afterwards, because the launcher runs from `app/` and a rollback rewrites
+     * exactly that directory. When the start fails (a release whose entry point
+     * is missing, say) the rollback is still reported as done and the failure is
+     * reported beside it — the version did change, and pretending otherwise
+     * would hide which one is on disk.
+     */
+    fun rollback(id: String): Map<String, Any?> {
+        if (registry.get(id) == null) return error("UNKNOWN_APP", id)
+        val wasRunning = isAlive(id)
+        if (wasRunning) stop(id)
+        val result = ReleaseStore.rollback(AppLayout(rootDir, id), clock())
+        val started = if (wasRunning) start(id) else null
+        return releaseResult(id, "rolled back to", result, started)
+    }
+
+    private fun isAlive(id: String): Boolean = synchronized(lock) {
+        running[id]?.process?.isAlive == true
+    }
+
+    /**
+     * One shape for every release action: a success names the new order, a
+     * refusal is a stable code, and a restart that failed is attached rather
+     * than folded into the answer.
+     */
+    private fun releaseResult(
+        id: String,
+        past: String,
+        result: ReleaseStore.Result,
+        started: Map<String, Any?>?
+    ): Map<String, Any?> = when (result) {
+        is ReleaseStore.Result.Ok -> {
+            synchronized(lock) {
+                bufferFor(id).append("release: $past ${result.version} (current=${result.current})")
+            }
+            val payload = linkedMapOf<String, Any?>(
+                "ok" to true,
+                "id" to id,
+                "version" to result.version,
+                "current" to result.current,
+                "previous" to result.previous,
+                "bytes" to result.bytes,
+                "files" to result.files,
+                "reclaimed" to result.reclaimed
+            )
+            if (started != null) payload["start"] = started
+            payload
+        }
+        is ReleaseStore.Result.Refused -> {
+            synchronized(lock) { bufferFor(id).append("release: ${result.code}") }
+            error(result.code, id)
+        }
+    }
+
     fun uninstall(id: String): Boolean {
         stop(id)
         synchronized(lock) {
@@ -256,7 +372,7 @@ class AndroidAppManager(
                     }
                 }
             }
-            for ((id, at) in relaunchDue(now)) {
+            for ((id, at) in relaunchDue()) {
                 val spec = registry.get(id) ?: continue
                 val supervisor = supervisors[id] ?: continue
                 if (supervisor.state != AppState.BACKOFF) continue
@@ -320,7 +436,11 @@ class AndroidAppManager(
                         "alive" to (entry?.process?.isAlive ?: false),
                         "logLines" to (buffers[spec.id]?.size() ?: 0),
                         "secretUnreadable" to registry.unreadableSecrets(spec.id),
-                        "backups" to backups(spec.id).size
+                        "backups" to backups(spec.id).size,
+                        // T-03: the version that is live, read from the pointer
+                        // file rather than remembered, so a cold start reports
+                        // what is actually on disk.
+                        "current" to ReleaseStore.pointers(AppLayout(rootDir, spec.id)).current
                     )
                 )
             }
@@ -349,7 +469,7 @@ class AndroidAppManager(
 
     private val relaunch = HashMap<String, Long>()
 
-    private fun relaunchDue(now: Long): List<Pair<String, Long>> =
+    private fun relaunchDue(): List<Pair<String, Long>> =
         relaunch.entries.toList().map { it.key to it.value }
 
     private fun scheduleRelaunch(id: String, at: Long) {

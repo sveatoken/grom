@@ -88,6 +88,23 @@ interface GromApi {
         mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
 
     /**
+     * The stored releases of one program (T-03).
+     *
+     * Defaulted like the rest of the app surface: a control plane without a
+     * manager answers "not available" instead of inventing a version list.
+     */
+    fun appReleases(id: String): Map<String, Any?> =
+        mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_AVAILABLE")
+
+    /** Records the installed code as a release (T-03). */
+    fun appCreateRelease(body: String): Map<String, Any?> =
+        mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
+
+    /** Rolls one program back to its previous release (T-03). */
+    fun appRollback(body: String): Map<String, Any?> =
+        mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
+
+    /**
      * The operator-only proxy to one hosted program (T-16).
      *
      * This plane is loopback and bearer-authenticated, so "operator only" is not
@@ -212,6 +229,9 @@ class Router(
         Action.APP_BACKUP -> ok(api.appBackup(request.body))
         Action.APP_BACKUPS -> ok(api.appBackups(requireQuery(request, "id")))
         Action.APP_RESTORE -> ok(api.appRestore(request.body))
+        Action.APP_RELEASES -> ok(api.appReleases(requireQuery(request, "id")))
+        Action.APP_RELEASE -> ok(api.appCreateRelease(request.body))
+        Action.APP_ROLLBACK -> ok(api.appRollback(request.body))
         Action.AGENT_EXEC -> {
             val response = api.exec(requireOp(request.body), request.body)
             response.copy(
@@ -285,7 +305,10 @@ class Router(
         APP_INSTALL,
         APP_BACKUP,
         APP_BACKUPS,
-        APP_RESTORE
+        APP_RESTORE,
+        APP_RELEASES,
+        APP_RELEASE,
+        APP_ROLLBACK
     }
 
     private class Route(val action: Action, val methods: Set<String>)
@@ -315,7 +338,10 @@ class Router(
             "/grom/v1/apps/install" to Route(Action.APP_INSTALL, setOf("POST")),
             "/grom/v1/apps/backup" to Route(Action.APP_BACKUP, setOf("POST")),
             "/grom/v1/apps/backups" to Route(Action.APP_BACKUPS, setOf("GET")),
-            "/grom/v1/apps/restore" to Route(Action.APP_RESTORE, setOf("POST"))
+            "/grom/v1/apps/restore" to Route(Action.APP_RESTORE, setOf("POST")),
+            "/grom/v1/apps/releases" to Route(Action.APP_RELEASES, setOf("GET")),
+            "/grom/v1/apps/release" to Route(Action.APP_RELEASE, setOf("POST")),
+            "/grom/v1/apps/rollback" to Route(Action.APP_ROLLBACK, setOf("POST"))
         )
     }
 }
