@@ -3016,3 +3016,75 @@ the missing-entry guard, and the unknown-id answer, all without spawning a
 process), `AppsRouterTest` (13 cases — releases as a read, rollback as a
 control, the non-grantable scope), `RouterTest`/`AppsRoutesTest` (the three
 control-plane routes), and `tools/test-policy` #133–#136.
+
+## D135 — A release is proven by its own health endpoint, and the gate is a decision
+
+T-04 asked for the deploy health gate that §G.4 describes: "2 consecutive
+successes within `graceMs`", with `FAILED`, `TIMED_OUT` and `UNSTABLE` kept
+apart. `apps/HealthGate.kt` implements it as a pure object, `HealthGateRunner`
+drives it, and `AndroidAppManager` connects the verdict to `ReleaseStore`'s
+`proven` flag.
+
+**1. It is not the agent's gate.** `core/HealthGate.kt` parses `GROM_READY <pid>`
+from the single agent Grom owns — a stdout handshake. The deploy gate asks an
+operator's program, over a socket, whether its declared `healthPath` answers.
+The two files do not import each other and policy #137 pins that, because folding
+them together would make "the agent said hello" and "the program serves" one
+signal. The supervisor keeps its own arithmetic (`AppSupervisor`), unchanged.
+
+**2. Four outcomes, because they have four repairs.** `PASSED` is N consecutive
+successes at or before the deadline. `FAILED` is the candidate process exiting
+while the gate is open — waiting out the grace would probe a corpse.
+`TIMED_OUT` is the grace ending with zero successes: the program never came up.
+`UNSTABLE` is the grace ending with successes but never N in a row: it came up
+and then stopped. A running total of successes does not pass the gate; the streak
+does, which is the whole objection §G.4 raises against a single probe.
+
+**3. The deadline is checked before the answer is counted.** A success that
+arrives after the grace did not arrive within it. A final verdict never changes:
+a late observation cannot rewrite a pass or a fail.
+
+**4. The loop is separated from the decision.** `HealthGateRunner.run` takes the
+probe, the liveness check, the sleep and the clock as parameters. Production
+passes `AppProbe`, the real process and `Thread.sleep`; the JVM tests pass a
+queue of answers and a clock they advance themselves, so pass, flake, timeout,
+never-up and death-during-the-gate are all deterministic and fast. The runner
+also pins the cadence to at most `graceMs / 4`, so a short grace is not one
+sample dressed up as a streak.
+
+**5. `proven` is now measured, when measurement is asked for.**
+`createRelease(requireGate = true)` runs the gate **before**
+`ReleaseStore.create`. A failed gate returns its own code with `stored = false`
+and stores nothing — §G.4 kills the candidate rather than keeping a version
+nobody proved. The ungated `createRelease` keeps its old meaning and says so: the
+operator asserts the installed code is worth returning to, which is not a
+health result. A program that is not running is refused with
+`APP_NOT_RUNNING`; measuring must not become a lifecycle action.
+
+**6. The gate is an action, the verdict is a reading.** Running a gate holds a
+program's health endpoint open for up to the grace window, so it lives on the
+operator's loopback plane (`POST /grom/v1/apps/gate`). The data plane exposes
+only `GET /v1/apps/{id}/gate` behind `apps.read`, and `status()` carries a `gate`
+block per program (`null` until one ran). The manager is taken out of
+`ServerRuntime`'s lock before either call, so a 30-second gate cannot stall the
+server it supervises; policy #141 pins the order.
+
+**7. It does not do the deploy.** The staged cutover — start a candidate on a
+temporary port, gate it, stop the current release, rename, start, gate again,
+roll back on failure (T-11) — is not built, and neither are the local/HTTPS
+sources that produce a candidate (T-12/T-13). The gate is the decision that
+transaction will call.
+
+**8. It found a bug that made the gate unreachable.** `AppLayout.ensure()`
+returns the directory it could **not** create and null on success
+(`AppLayoutTest` asserts exactly that), but `AndroidAppManager.start` used
+`ensure() ?: error("APP_DIRECTORY_FAILED")`, so every successful start answered
+`APP_DIRECTORY_FAILED` and no hosted program could ever run. The end-to-end gate
+test is what exposed it: a gate on a program that cannot start is a gate on
+nothing. The check is now `if (layout.ensure() != null)`, and policy #142 keeps
+the inversion from coming back.
+
+*Deliberately not done:* the deploy transaction (T-11), the local and HTTPS
+sources (T-12/T-13), a Binder method and UI action for the gate (API 14), a
+per-program liveness/health scheduler change (the existing watchdog is unchanged),
+and any measurement on a physical phone.

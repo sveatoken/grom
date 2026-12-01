@@ -200,7 +200,7 @@ was copied. If code is ever borrowed, §R.5 applies.
 |---|---|---|
 | Foreground service owns the lifetime | `service/GromService.kt` `[SHIPPED]` | a second "agent supervisor" inside the agent |
 | Release directories + stable port | `apps/PortAllocator.kt` → built as `apps/AppPorts.kt` `[SHIPPED]`; `apps/ReleaseStore.kt` `[SHIPPED]` (T-03, D134) | version-suffixed ports or URLs |
-| Health-gated cutover | `apps/AppSupervisor.kt` (health arithmetic) `[SHIPPED]`; `apps/HealthGate.kt` for a deploy `[PLANNED]` | a single probe deciding a deploy |
+| Health-gated cutover | `apps/AppSupervisor.kt` (health arithmetic) `[SHIPPED]`; `apps/HealthGate.kt` (the deploy gate, T-04, D135) `[SHIPPED]`; the staged cutover transaction (T-11) `[PLANNED]` | a single probe deciding a deploy |
 | Five releases for rollback | `apps/ReleaseStore.kt` `[SHIPPED]` — current + previous + three older proven releases, pruned oldest-first, bytes reclaimed reported | unbounded retention on a 32 GB phone |
 | Ed25519 pairing, signed requests | `cluster/NodeIdentity.kt`, `cluster/Pairing.kt` `[SHIPPED]` (D70–D75) | implicit trust on first sight |
 | Keystore-sealed secrets | `store/SecretBox.kt` `[SHIPPED]` | a plaintext fallback when the key is gone |
@@ -231,7 +231,7 @@ Each improvement is a behaviour Grom already enforces somewhere, extended.
 |---|---|---|---|
 | 1 | supervisor and workload in one process family | supervisor is the Android process; each workload is a child with a state machine, backoff, quarantine | S3-R032, `SupervisorPolicy`; per-app reuse |
 | 2 | one token, one scope | roles and per-pairing scopes; a viewer cannot deploy | §P.4, `ScopeTest`, new static invariant |
-| 3 | one probe at cutover | two passes on a temporary port, cutover, two more on the stable port, auto-rollback | `HealthGateTest`, `DeployIntegrationTest` |
+| 3 | one probe at cutover | the gate object exists (two consecutive passes within a grace, `TIMED_OUT`/`UNSTABLE`/`FAILED` distinguished, `apps/HealthGate.kt`); the staged cutover that runs it on a temporary port and rolls back is T-11 | `HealthGateTest`, `DeployIntegrationTest` — **not written** (no deploy transaction yet) |
 | 4 | pairing grants access | named scopes, explicit approval, revocation, no auto-approve | `PairingTest`, `pair.*` audit entries |
 | 5 | secrets in the process env | sealed at rest, one JSON line on stdin, never argv or env | D11, `tools/test-agent`; per-app variant §G.7 |
 | 6 | no capability model | every adapter and plugin advertises capabilities; unsupported is `501` naming it | S5-R021, S5-R022 |
@@ -500,6 +500,16 @@ A stable port forbids true blue/green, so the gate is staged:
 Two properties are testable on the JVM with a fixture server: **the pointer is
 written last**, so a crash at any earlier step leaves the old release current;
 and **a failed gate never deletes the previous release**.
+
+**Status (T-04, D135):** step 3's decision is built as `apps/HealthGate.kt`
+(`PASSED` / `FAILED` / `TIMED_OUT` / `UNSTABLE`, two consecutive passes within a
+grace, deadline checked before each probe) and is driven by `HealthGateRunner`
+against `apps/AppProbe.kt`. It is wired to `AndroidAppManager.prove()` and to
+`createRelease(requireGate = true)`, so a release is recorded as `proven` only
+when the gate passed. Steps 1, 2, 4, 5, 6 and 8 are the deploy transaction
+(T-11) and are **not** built; there is no source that produces a candidate
+(T-12/T-13). The `FAILED` in step 3 means the gate's `FAILED`/`TIMED_OUT`/
+`UNSTABLE`, each with its own stable code.
 
 ### G.5 Versions, rollback, retention
 
@@ -1523,8 +1533,9 @@ allocator), `apps/AppSupervisor.kt` (health arithmetic), the release layout
 (`apps/ReleaseStore.kt`, T-03) and the scope model as
 `cluster/PeerRecord.kt` `PeerScope` exist; the child-process abstraction
 (`proc/ChildProcess.kt`, T-05) and the adapter registry (`adapters/`, T-06) have
-no file. The roadmap's §1 names T-04 (the deploy health gate) as the next
-concrete action.
+no file. T-04 (the deploy health gate, `apps/HealthGate.kt`) exists as of
+phase 1AA (D135). The roadmap's §1 names T-11 (the deploy transaction) as the
+next concrete action, with T-12/T-13 beside it.
 
 Gate: `tools/run-gates` **15/15**, plus `AppSpecTest`, `AppPortsTest`,
 `AppSupervisorTest`, `AppSecretsTest` and `PairingTest`, plus the
@@ -1601,7 +1612,7 @@ Numbered, file-level, in dependency order. "Gate" names the check that proves it
 | T-01 ✅ | manifest class, parser, validator with stable refusal codes | `apps/AppSpec.kt` (`AppSpec`, `AppSpecValidator`) | `AppSpecTest` (the refusal codes, and one accept) |
 | T-02 ✅ | port reservation and allocation in `47200..47299` (**not** `47100..47199`, which is the automatic control-port band) | `apps/AppPorts.kt` | `AppPortsTest` incl. exhaustion and collision |
 | T-03 ✅ | release layout, pointer files, retention, atomic staging rename | `apps/ReleaseStore.kt`; manager wiring in `apps/AndroidAppManager.kt` | `ReleaseStoreTest` (23 cases), `AppReleaseManagerTest` (5 cases) |
-| T-04 ◐ | health arithmetic (N passes, grace, timeout) is built; the *deploy* gate `apps/HealthGate.kt` is **not** | `apps/AppSupervisor.kt` (health intervals, unhealthy threshold); `apps/HealthGate.kt` — **not built** | `AppSupervisorTest` (pass, flake, timeout, never-up); the deploy gate has no test yet |
+| T-04 ✅ | health gate: N consecutive passes within a grace, with `TIMED_OUT` (never-up), `UNSTABLE` (flake) and `FAILED` (exit) kept apart; wiring makes `proven` a measured verdict, not an operator word | `apps/HealthGate.kt` (`HealthGate`, `HealthGateRunner`, `GateOutcome`), `apps/AppProbe.kt`, `AndroidAppManager.prove()`/`createRelease(requireGate)`, `status().gate`, `GET /v1/apps/{id}/gate`, `POST /grom/v1/apps/gate`; the staged cutover is T-11 | `HealthGateTest` (15), `HealthGateRunnerTest` (6), `AppProbeTest` (6, real loopback socket), `AppHealthGateManagerTest` (7, three exercising a real spawn); `AppSupervisorTest` keeps the supervision arithmetic |
 | T-05 | child-process abstraction: env from scratch, stdin line, line ring, group kill | `proc/ChildProcess.kt`, extracted from `agent/NodeAgentProcess.kt` | `ChildProcessTest`, `tools/test-agent` still green |
 | T-06 | adapter registry, `RuntimeAdapter`, `LaunchPlan` | `adapters/AdapterRegistry.kt`, `adapters/RuntimeAdapter.kt` | `AdapterRegistryTest` (dup id, API mismatch, permission refusal) |
 | T-07 | scope model and the single `authorize(role, scope)` | `auth/Scope.kt` | `ScopeTest`, new static invariant |

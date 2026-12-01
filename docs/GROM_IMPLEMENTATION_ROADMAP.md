@@ -36,6 +36,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1X — the menu explains itself, and the explanation is derived from the menu** | **done** | `ui/GuideModel.kt` maps every `MenuModel` key to *what it does / when to use it / what you get*, returns them in menu order and reuses the menu's own title, so the two cannot drift; "How each option works" is the last row in both roles and explains itself; `GuideModelTest` asserts set equality with the menu; the IPC "not bound" text became plain language and its `%1$s` placeholder leak was fixed; D131 |
 | **1Y — the only route to a hosted program** | **done** | `superserver/AppGateway.kt` (decisions) and `superserver/net/LoopbackTransport.kt` (the wire), reached from `SuperRouter.kt` as `/v1/apps/{id}/proxy/*` and from `http/Router.kt` as the operator-only `/grom/v1/apps/{id}/proxy/*`; three separate grants (`apps.read`, `apps.call`, `apps.control`, the last never grantable to a paired device); one loopback socket per request, `Upgrade` refused `501`, Grom's own ports refused `502 PROXY_TARGET_REFUSED`, `Authorization`/`Cookie`/`X-Grom-*` stripped both ways, body and response bounded; `SuperResponse.Raw` keeps a program's own content type; `GatewayTest` (15 cases against a real loopback program) and `AppsRouterTest` (13 cases); S5-R066; D133 |
 | **1Z — releases, pointers and rollback** | **done** | `apps/ReleaseStore.kt` — `releases/<v>/` beside a `<v>.json`, `current`/`previous` pointer files, a staging rename for every write, retention that protects current + previous + proven releases and reports reclaimed bytes, and a rollback that copies `releases/<previous>/` back into `app/`; `AndroidAppManager.createRelease/releases/rollback` stop the program before the swap (gated by `AppReleaseManagerTest`); `GET /v1/apps/{id}/releases` (`apps.read`) and `POST /v1/apps/{id}/rollback` (`apps.control`, never peer-grantable) plus three loopback routes; D134, S5-R067 |
+| **1AA — a release is proven before it is relied on** | **done** | `apps/HealthGate.kt` — a pure decision with the four outcomes of §G.4: `PASSED` on two consecutive successes within the grace, `FAILED` when the process exits while the gate is open, `TIMED_OUT` when the grace ends with no answer (the never-up case) and `UNSTABLE` when it answered but never twice in a row (the flake case); `HealthGateRunner` drives it from a probe with an injected clock and sleep, so the loop is tested without a socket; `apps/AppProbe.kt` is the single loopback GET that the gate and the watchdog share; `AndroidAppManager.prove()` measures a running program and records the verdict in `status()`, and `createRelease(requireGate = true)` stores a release only when the gate passed (`stored = false` plus a stable code otherwise); `GET /v1/apps/{id}/gate` (`apps.read`) and the operator's `POST /grom/v1/apps/gate`; D135, S5-R068 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
 | **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the ten `/grom/v1/apps/*` routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. Still missing: dependency installation, the deploy transaction (T-11), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -43,18 +44,23 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.32.0` (versionCode 34), which carries **1Z** (T-03). The
+Current version: `0.33.0` (versionCode 35), which carries **1AA** (T-04). The
 fifteen gates in `tools/run-gates`
 are the baseline; every phase below adds tests, not gates that replace them.
 
-**The next concrete action** is **T-04 (`apps/HealthGate.kt`)**, the deploy health
-gate, because T-03 (`apps/ReleaseStore.kt`) landed as phase 1Z: releases, pointer
-files, retention and rollback now exist, so the one thing between "a release is
-stored" and "a release was proven before it became current" is the gate that
-decides `proven`. T-16/T-17 landed as phase 1Y: a hosted program is reachable
-through the authenticated data plane, on a separate grant, and is still not
-publishable without one. §9–§12 below record exactly what landed, what is
-deliberately still open, and why.
+**Phase 1AA (T-04) is released as `v0.33.0`.** It is described in §13. "Done" on
+that row means the code and its JVM tests are in the tagged tree and the release
+workflow built and published both APKs — not that anything was measured on a
+physical phone (B2).
+
+**The next concrete action** is **T-11 (the deploy transaction)**, because T-04
+(`apps/HealthGate.kt`) landed as phase 1AA: the gate that decides `proven` now
+exists, and `ReleaseStore` already accepts a `proven` verdict, so what is missing
+is the transaction that installs a candidate and calls both. T-11 also needs
+T-12/T-13, the local and HTTPS sources that produce a candidate at all. T-16/T-17
+and T-03 landed as 1Y and 1Z, so their gap is closed; T-05, T-06 and T-07 still
+have no file, and §4 records what that means for closing 1B. §9–§13 below record
+exactly what landed, what is deliberately still open, and why.
 
 ---
 
@@ -200,7 +206,7 @@ proven against a real SSH implementation on the JVM, not on device hardware.
 ### Phase 1B — core hardening — **code-complete (runtime half), not closed**
 
 Phase 1B is **not** the next phase: §1 row 1B records it as `done (runtime half)`,
-and the next concrete action named in §1 is T-04. This section used to say
+and the next concrete action named in §1 is T-11. This section used to say
 `next` while the table below named test classes that do not exist in the tree, so
 a reader could believe eight gates were green when four of them were only planned.
 The table below is the state that is real on this tree after 1Z, and it names a file only
@@ -214,6 +220,7 @@ Entry: Phase 1A green. Deliverables: T-01 … T-09.
 | manifest | `AppSpecTest` (`apps/AppSpec.kt`, `AppSpecValidator`) | every refusal code in §G.3 exercised; one accept |
 | ports | `AppPortsTest` (`apps/AppPorts.kt`, range `47200..47299`) | allocate, release, collision, exhaustion, stable reuse |
 | health arithmetic | `AppSupervisorTest` (`apps/AppSupervisor.kt`) | pass, flake, timeout, never-up |
+| deploy gate | `HealthGateTest` (`apps/HealthGate.kt`, `HealthGateRunner`) | two consecutive passes within grace, a timeout with no answer, an unstable streak, a fail on exit |
 | status | `SuperStatusDocumentTest` (`superserver/SuperRouter.kt`, `status()`) | additive fields only; `api` unchanged |
 | new invariant | `tools/test-policy` (#25) | fails on a seeded adapter reference outside `adapters/` |
 | releases | `ReleaseStoreTest` (`apps/ReleaseStore.kt`) | layout, two pointer files, atomic staging rename, retention (current + previous + proven), rollback by file operation |
@@ -225,9 +232,11 @@ Exit: every gate that exists is green. 1B **cannot** close while T-05, T-06 and
 T-07 have no file: the exit criterion is the whole table, not the green rows. The old wording ("No device item, so 1B can actually close") described a
 plan as if it were a state.
 
-`HealthGateTest` exists but is **not** the deploy gate it is named after here: it
-tests the agent's `GROM_READY` line (`core/HealthGate.kt`). The deploy health
-arithmetic (T-04) is `AppSupervisor` and is gated by `AppSupervisorTest`.
+`core/HealthGateTest` tests the agent's `GROM_READY` line
+(`core/HealthGate.kt`) and is a different thing from the deploy gate.
+The deploy gate is `apps/HealthGate.kt` and is gated by `apps/HealthGateTest`
+(plus `HealthGateRunnerTest` and `AppHealthGateManagerTest`); the supervision
+arithmetic stays `AppSupervisor` and `AppSupervisorTest`.
 
 ### Phase 2 — Application Manager MVP
 
@@ -1022,7 +1031,8 @@ Tasks closed, each mapped to the class that actually exists:
 | task | in the tree as |
 |---|---|
 | T-02 — port allocation | `apps/AppPorts.kt` (`47200..47299`), gated by `AppPortsTest` |
-| T-04 — health arithmetic | `apps/AppSupervisor.kt`, gated by `AppSupervisorTest`; `core/HealthGate.kt` is the agent's `GROM_READY` line, a different thing |
+| T-04 — supervision arithmetic | `apps/AppSupervisor.kt`, gated by `AppSupervisorTest`; `core/HealthGate.kt` is the agent's `GROM_READY` line, a different thing |
+| T-04 — deploy health gate | `apps/HealthGate.kt` + `HealthGateRunner` + `apps/AppProbe.kt`, gated by `HealthGateTest`, `HealthGateRunnerTest`, `AppProbeTest` and `AppHealthGateManagerTest`; §13 |
 | T-08 — status fields | the `apps` block from `AndroidAppManager.status()`, gated by `SuperStatusDocumentTest` and `AppsModelTest` |
 | T-10 — supervisor | `apps/AppSupervisor.kt`, gated by `AppSupervisorTest` |
 | T-11 — manager (runtime half) | `apps/AndroidAppManager.kt`; install exists, the **deploy transaction** does not |
@@ -1039,7 +1049,7 @@ Tasks closed, each mapped to the class that actually exists:
 | T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
-Gate: `tools/test-policy` **136/136** (this phase added #111–#115), `docs/APPS.md`.
+Gate: `tools/test-policy` **142/142** (this phase added #111–#115), `docs/APPS.md`.
 
 ---
 
@@ -1073,7 +1083,7 @@ Still open, and why:
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
-Gate: `tools/test-policy` **136/136** (this phase added #116–#120), `docs/APPS.md`.
+Gate: `tools/test-policy` **142/142** (this phase added #116–#120), `docs/APPS.md`.
 
 ---
 
@@ -1115,9 +1125,9 @@ the server, with `Connection: close`, `Cache-Control: no-store`,
 **Still open after 1Y:** a *name* in front of the gateway (which program on which
 hostname for which client) — the tunnel or a relay remains how the world reaches
 the data plane; and the deploy transaction (T-11), which now has a store to finish
-in but still has no source (T-12/T-13) and no gate (T-04).
+in, now has a gate (T-04, §13), and still has no source (T-12/T-13).
 
-Gate: `tools/test-policy` **136/136** (1Y added #127–#132), `GatewayTest` (15
+Gate: `tools/test-policy` **142/142** (1Y added #127–#132), `GatewayTest` (15
 cases against a real loopback program), `AppsRouterTest` (13 cases), `docs/APPS.md`
 §5.4a, `docs/specs/S5-super-server.md` S5-R066.
 
@@ -1176,7 +1186,71 @@ pointers are flipped, and the program is started again. No network, no compiler.
 A start that fails after the swap is reported **beside** the rollback, not folded
 into it: the version did change, and hiding that would hide which one is on disk.
 
-Gate: `tools/test-policy` **136/136** (1Z added #133–#136), `ReleaseStoreTest`
+Gate: `tools/test-policy` **142/142** (1Z added #133–#136), `ReleaseStoreTest`
 (23 cases on the JVM), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
 (13 cases), `RouterTest` (`AppsRoutesTest` adds the three control-plane routes),
 `docs/APPS.md` §5.4a, `docs/specs/S5-super-server.md` S5-R067.
+
+---
+
+## 13. The deploy health gate (D135, T-04)
+
+**Landed and released as `v0.33.0`.** Phase 1AA. Before it, a
+hosted program was reported `RUNNING` the moment its process existed and a
+release could be recorded as `proven` only because an operator said so. Nothing
+measured whether the program answered its own health endpoint, so "the process
+exists" was the closest thing to "the program works" that the tree had.
+
+**What landed:**
+
+| file | what it is |
+|---|---|
+| `apps/HealthGate.kt` | the decision: `PASSED`, `FAILED`, `TIMED_OUT`, `UNSTABLE`; no socket, no process, no file |
+| `apps/HealthGate.kt` → `HealthGateRunner` | the loop: checks the deadline, checks liveness, probes, sleeps; clock and sleep are parameters |
+| `apps/AppProbe.kt` | the one loopback HTTP GET that the gate and the supervisor both use |
+| `AndroidAppManager.prove()` | measures a **running** program and records the verdict |
+| `AndroidAppManager.createRelease(requireGate = true)` | a measured release: the gate runs first, and nothing is stored when it fails |
+| `AndroidAppManager.status()` | a `gate` block per program: outcome, code, `proven`, elapsed — `null` until a gate ran |
+
+**The four verdicts, and why there are four:**
+
+| outcome | rule | why it is separate |
+|---|---|---|
+| `PASSED` | two consecutive successes at or before the deadline | §G.4: one probe can pass on a process that dies a second later |
+| `FAILED` | the process exited while the gate was open | waiting out the grace would probe a corpse |
+| `TIMED_OUT` | the grace ended with **zero** successes | "never came up" is a start failure |
+| `UNSTABLE` | the grace ended with successes but never two in a row | "came up and then stopped" is a crash loop, a different repair |
+
+A success that arrives after the deadline is not counted. A final verdict never
+changes. The streak, not the running total, is what passes the gate.
+
+**Wiring, and where it stops:**
+
+- `createRelease(id, version, requireGate = true, graceMs = ...)` — the gate
+  runs **before** `ReleaseStore.create`. A failed gate returns the gate's code
+  with `stored = false`, and nothing is copied, so the answer cannot be read as a
+  release that exists. An ungated `createRelease` keeps its old meaning: the
+  operator asserts the installed code is worth returning to.
+- `prove(id)` refuses a program that is not running (`APP_NOT_RUNNING`) instead
+  of starting it: measuring must not become a lifecycle action the operator did
+  not ask for.
+- `GET /v1/apps/{id}/gate` needs `apps.read` and only reads the last verdict.
+- `POST /grom/v1/apps/gate` is operator-only (loopback plane) because a gate
+  holds the program's health endpoint open for up to the grace window.
+- The runtime takes the manager **out of its own lock** before calling either,
+  so a 30-second gate cannot stall the server it is supervising. Policy #141
+  pins the order.
+
+**Still open after 1AA:** the deploy transaction (T-11) that installs a
+*candidate* and runs the same gate on a temporary port before the cutover — the
+gate is built, the source that produces a candidate (T-12/T-13) is not; a UI
+action for `prove`/`requireGate`; and any measurement on a physical phone.
+
+Gate: `tools/test-policy` **142/142** (1AA added #137–#142), `HealthGateTest`
+(15 cases), `HealthGateRunnerTest` (6 cases), `AppProbeTest` (6 cases against a
+real loopback `ServerSocket`), `AppHealthGateManagerTest` (7 cases, three of them
+exercising a real spawn, and one of those answering it on the port the manager
+allocated),
+`AppsRouterTest` (`/gate` as a read, no POST), `RouterTest`/`AppsRoutesTest`
+(the operator route), `docs/APPS.md` §5.4b, `docs/specs/S5-super-server.md`
+S5-R068.

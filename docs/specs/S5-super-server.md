@@ -640,3 +640,31 @@ operation rather than a rebuild:
 - the control plane MUST expose the same release surface on the loopback plane
   (`/grom/v1/apps/releases`, `/grom/v1/apps/release`, `/grom/v1/apps/rollback`)
   so an operator is not forced through the data plane.
+
+### S5-R068 — a release is proven by measurement, not by assertion (D135, T-04)
+
+The deploy health gate MUST be a decision that opens no socket and reads no file,
+and it MUST be distinct from the agent's `GROM_READY` handshake
+(`core/HealthGate.kt`): one judges a Grom-owned agent on stdout, the other judges
+an operator's program on its declared HTTP endpoint.
+
+- The gate MUST require **N consecutive successes within a grace window**
+  (default two, §G.4) and MUST NOT pass on a running total of successes.
+- It MUST distinguish four outcomes with stable codes: `PASSED`,
+  `FAILED` (the process exited while the gate was open), `TIMED_OUT` (the grace
+  ended with zero successes) and `UNSTABLE` (successes, but never N in a row).
+- A success that arrives after the deadline MUST NOT be counted, and a final
+  verdict MUST NOT be changed by a later observation.
+- The probe MUST be one loopback HTTP request to `127.0.0.1:<port>` and MUST
+  share one implementation with the supervision watchdog, so the two cannot
+  disagree about "up".
+- `createRelease(requireGate = true)` MUST run the gate **before** anything is
+  stored. A failed gate MUST return its own code with `stored = false`, MUST
+  store no release directory, and MUST NOT move the pointers.
+- Measuring a program MUST NOT start it: a program that is not running MUST
+  answer `APP_NOT_RUNNING`.
+- The data plane MUST expose `GET /v1/apps/{id}/gate` behind `apps.read`, and it
+  MUST be read-only. Running a gate MUST be an action on the operator's loopback
+  plane (`POST /grom/v1/apps/gate`), because it can hold the program's health
+  endpoint open for up to the grace window.
+- The control plane MUST NOT hold the runtime lock across a gate.

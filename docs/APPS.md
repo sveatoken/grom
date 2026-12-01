@@ -246,8 +246,9 @@ taken one is **named**, never silently replaced.
 | `GET` | `/grom/v1/apps/releases?id=…` | stored versions, the `current` and `previous` pointers (T-03) |
 | `POST` | `/grom/v1/apps/release` | `{"id": …, "version": "1.2.3"}` — records the installed code (T-03) |
 | `POST` | `/grom/v1/apps/rollback` | `{"id": …}` — swaps `current` and `previous` (T-03) |
+| `POST` | `/grom/v1/apps/gate` | `{"id": …}` — runs the deploy health gate on a running program (T-04) |
 
-All ten sit behind the existing bearer authentication; nothing unauthenticated
+All eleven sit behind the existing bearer authentication; nothing unauthenticated
 was added. They live on the **control plane** (loopback only), like every other
 `/grom/v1/*` route — a hosted program is administered from the phone, never from
 the network.
@@ -280,6 +281,7 @@ not serving. It is now `superserver/AppGateway.kt` (the decisions) plus
 | any | `/v1/apps/{id}/proxy/<path>` | `apps.call` |
 | `GET` | `/v1/apps/{id}/releases` | `apps.read` |
 | `POST` | `/v1/apps/{id}/rollback` | `apps.control` |
+| `GET` | `/v1/apps/{id}/gate` | `apps.read` |
 | any | `/grom/v1/apps/{id}/proxy/<path>` (loopback, operator) | the bearer token |
 
 `apps.control` is **not** in `PeerScope.PEER_GRANTABLE`: a paired device may use a
@@ -334,6 +336,46 @@ between leaves the release that was running as the one `current` names.
 
 There is still no *name* in front of the gateway — publishing one program to the
 world at a hostname is a separate decision.
+
+### 5.4b The deploy health gate (D135, T-04)
+
+A release is `proven` when it answered its own `healthPath` twice in a row,
+within a grace window, on a live process. That decision is `apps/HealthGate.kt`
+and it is pure: no socket, no process, no file. `HealthGateRunner` drives it from
+a probe, with the clock and the sleep passed in, so the loop is tested without a
+phone. `apps/AppProbe.kt` is the one loopback HTTP GET that the gate and the
+supervision watchdog both use, so they cannot disagree about what "up" means.
+
+| outcome | rule | what it means |
+|---|---|---|
+| `PASSED` | two consecutive successes at or before the deadline | the release may be recorded as `proven` |
+| `FAILED` | the process exited while the gate was open | no further probe can succeed, so it does not wait out the grace |
+| `TIMED_OUT` | the grace ended with **zero** successes | the program never came up |
+| `UNSTABLE` | the grace ended with successes but never two in a row | it came up and then stopped: a flake |
+
+A success that arrives after the deadline is not counted, and a final verdict
+never changes.
+
+**How it is used.** `POST /grom/v1/apps/gate` measures a **running** program and
+records the verdict; `status()` exposes it as a `gate` block per program (`null`
+until a gate ran). `POST /grom/v1/apps/release` takes `"requireGate": true` (and
+an optional `"graceMs"`): the gate runs first and the release is stored only when
+it passed. A failed gate returns its own code (`GATE_TIMEOUT`,
+`GATE_UNSTABLE`, `GATE_FAILED`) with `"stored": false`, and nothing is copied.
+Without `requireGate`, `createRelease` keeps its old meaning — the operator
+asserts the installed code is worth returning to — and that is **not** a
+measurement.
+
+`GET /v1/apps/{id}/gate` is a read (`apps.read`) of the last verdict; running a
+gate is an action on the loopback plane only, because it holds the program's
+health endpoint open for up to the grace window.
+
+There is no Binder method for the gate: API 13 is unchanged, and a UI action
+would need API 14.
+
+**Not built (T-11):** the staged cutover that starts a *candidate* on a temporary
+port, gates it, swaps it in and rolls back on failure. The gate exists; the
+transaction and the sources that produce a candidate (T-12/T-13) do not.
 
 ## 5.5 Backup, restore, and the wake lock
 
