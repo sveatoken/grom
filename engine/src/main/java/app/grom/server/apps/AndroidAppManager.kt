@@ -7,7 +7,6 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.InetSocketAddress
 import java.net.ServerSocket
-import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.atomic.AtomicBoolean
@@ -50,6 +49,8 @@ class AndroidAppManager(
     private val supervisors = HashMap<String, AppSupervisor>()
     private val buffers = HashMap<String, AppLogBuffer>()
     private val ports = HashMap<String, Int>()
+    /** The last deploy health gate per program (T-04); null until one ran. */
+    private val gates = HashMap<String, GateVerdict>()
     private val probe: ScheduledExecutorService = newProbeExecutor()
     private val stopped = AtomicBoolean(false)
 
@@ -76,7 +77,11 @@ class AndroidAppManager(
         if (running.containsKey(id)) return@synchronized ok(id, "already running")
 
         val layout = AppLayout(rootDir, id)
-        layout.ensure() ?: return@synchronized error("APP_DIRECTORY_FAILED", id)
+        // `ensure()` returns the directory it could not create, and null on
+        // success (see `AppLayoutTest`). The elvis form inverted that and made
+        // every start answer APP_DIRECTORY_FAILED; the name is kept because the
+        // refusal code is part of the surface.
+        if (layout.ensure() != null) return@synchronized error("APP_DIRECTORY_FAILED", id)
 
         val supervisor = supervisors.getOrPut(id) { AppSupervisor(spec, clock) }
         if (supervisor.isQuarantined()) {
@@ -244,21 +249,106 @@ class AndroidAppManager(
      *
      * It calls the store with `proven = true`, which asserts exactly what the
      * operator asserted by choosing to record this code: "what is installed is
-     * good enough to return to." It is **not** a measured health result — the
-     * health gate of T-04 is a separate step and does not exist yet, so a
-     * candidate that has not been probed must not be recorded this way.
+     * good enough to return to." That is an operator's word, not a measurement.
+     *
+     * A caller that wants the measured version asks for it with [requireGate]:
+     * the deploy health gate (T-04) runs first and the release is stored only
+     * when the gate passed. A program that fails its gate is **not** recorded —
+     * §G.4 kills the candidate instead of keeping a version nobody proved — and
+     * the gate's own code (`GATE_TIMEOUT`, `GATE_UNSTABLE`, `GATE_FAILED`) is
+     * what the caller receives, with `stored = false` so the answer cannot be
+     * read as a release that exists.
      */
-    fun createRelease(id: String, version: String): Map<String, Any?> {
+    fun createRelease(
+        id: String,
+        version: String,
+        requireGate: Boolean = false,
+        graceMs: Long = HealthGate.DEFAULT_GRACE_MS
+    ): Map<String, Any?> {
         val spec = registry.get(id) ?: return error("UNKNOWN_APP", id)
         val layout = AppLayout(rootDir, id)
         // A release of a program whose entry point is not there is a record of
         // nothing; the store cannot know the entry, so the manager checks it.
         if (!layout.entryFile(spec).isFile) return error(AppCodes.ENTRY_MISSING, id)
+
+        var measured: Map<String, Any?>? = null
+        if (requireGate) {
+            measured = prove(id, graceMs = graceMs)
+            if (measured["ok"] != true) {
+                return measured + mapOf("stored" to false, "version" to version)
+            }
+        }
+
         val wasRunning = isAlive(id)
         if (wasRunning) stop(id)
         val result = ReleaseStore.create(layout, version, clock(), proven = true)
         val started = if (wasRunning) start(id) else null
-        return releaseResult(id, "created", result, started)
+        val reported = releaseResult(id, "created", result, started)
+        if (requireGate && reported["ok"] == true) {
+            return reported + mapOf("gate" to (measured?.get("code") ?: ""), "measured" to true)
+        }
+        return reported
+    }
+
+    /**
+     * The deploy health gate for one running program (T-04, master plan §G.4).
+     *
+     * The gate is a question about a **live** program, so a program that is not
+     * running is refused with `APP_NOT_RUNNING` instead of being started here:
+     * starting one to measure it would make "record a release" a control action
+     * the operator did not ask for.
+     *
+     * Probes run on the caller's thread, one at a time, and the loop never holds
+     * [lock] across a socket or a sleep, so the manager's own supervision keeps
+     * running while a gate waits. The total wait is bounded by [graceMs] plus at
+     * most one probe timeout.
+     *
+     * The verdict is recorded, so `status()` and the data plane show the last
+     * measured result without running the gate again.
+     */
+    fun prove(
+        id: String,
+        required: Int = HealthGate.DEFAULT_REQUIRED,
+        graceMs: Long = HealthGate.DEFAULT_GRACE_MS,
+        intervalMs: Long = HealthGate.DEFAULT_INTERVAL_MS
+    ): Map<String, Any?> {
+        val spec = registry.get(id) ?: return error("UNKNOWN_APP", id)
+        val grace = graceMs.coerceIn(HealthGate.MIN_GRACE_MS, HealthGate.MAX_GRACE_MS)
+        val port = synchronized(lock) {
+            val entry = running[id]
+            if (entry == null || !entry.process.isAlive) null else ports[id]
+        } ?: return error("APP_NOT_RUNNING", id)
+
+        val gate = HealthGate(
+            required = required.coerceIn(1, HealthGate.MAX_REQUIRED),
+            graceMs = grace,
+            clock = clock
+        )
+        gate.open(clock())
+        val verdict = HealthGateRunner.run(
+            gate = gate,
+            probe = { AppProbe.get(port, spec.healthPath, spec.restart.healthTimeoutMs) },
+            alive = { synchronized(lock) { running[id]?.process?.isAlive == true } },
+            nap = { delayMs -> runCatching { Thread.sleep(delayMs) } },
+            intervalMs = intervalMs,
+            clock = clock
+        )
+        synchronized(lock) {
+            gates[id] = verdict
+            bufferFor(id).append("gate: ${verdict.code} (${verdict.detail})")
+        }
+        logSink("apps: $id gate ${verdict.code}")
+        return linkedMapOf(
+            "ok" to verdict.proven,
+            "id" to id,
+            "outcome" to verdict.outcome.name,
+            "code" to verdict.code,
+            "proven" to verdict.proven,
+            "probes" to verdict.probes,
+            "successes" to verdict.successes,
+            "elapsedMs" to verdict.elapsedMs,
+            "detail" to verdict.detail
+        )
     }
 
     /**
@@ -440,7 +530,18 @@ class AndroidAppManager(
                         // T-03: the version that is live, read from the pointer
                         // file rather than remembered, so a cold start reports
                         // what is actually on disk.
-                        "current" to ReleaseStore.pointers(AppLayout(rootDir, spec.id)).current
+                        "current" to ReleaseStore.pointers(AppLayout(rootDir, spec.id)).current,
+                        // T-04: the last measured gate, or null when none ran.
+                        // It is never inferred from state or health: a program
+                        // that restarted has not re-proven the release it is on.
+                        "gate" to gates[spec.id]?.let { verdict ->
+                            linkedMapOf(
+                                "outcome" to verdict.outcome.name,
+                                "code" to verdict.code,
+                                "proven" to verdict.proven,
+                                "elapsedMs" to verdict.elapsedMs
+                            )
+                        }
                     )
                 )
             }
@@ -601,7 +702,7 @@ class AndroidAppManager(
 
     private fun probeOnce(spec: AppSpec, port: Int) {
         if (stopped.get()) return
-        val up = httpProbe(port, spec.healthPath, spec.restart.healthTimeoutMs)
+        val up = AppProbe.get(port, spec.healthPath, spec.restart.healthTimeoutMs)
         val directive = synchronized(lock) {
             val supervisor = supervisors[spec.id] ?: return
             if (supervisor.state != AppState.RUNNING) return
@@ -627,23 +728,6 @@ class AndroidAppManager(
             }
             else -> Unit
         }
-    }
-
-    /** A plain HTTP/1.1 GET with a hard timeout; any answer proves the port lives. */
-    private fun httpProbe(port: Int, path: String, timeoutMs: Long): Boolean = try {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress("127.0.0.1", port), timeoutMs.toInt())
-            socket.soTimeout = timeoutMs.toInt()
-            val request = "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-            socket.getOutputStream().write(request.toByteArray(Charsets.US_ASCII))
-            socket.getOutputStream().flush()
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
-            val status = reader.readLine() ?: return false
-            val code = status.split(' ').getOrNull(1)?.toIntOrNull() ?: return false
-            code in 200..499
-        }
-    } catch (_: Exception) {
-        false
     }
 
     private fun ok(id: String, state: String, port: Int? = null): Map<String, Any?> =

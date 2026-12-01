@@ -65,6 +65,20 @@ class AppsRouterTest {
             rollbacks.add(id)
             return mapOf("ok" to true, "id" to id, "current" to "1.0.0", "previous" to "1.1.0")
         }
+        val gateReads = mutableListOf<String>()
+        override fun gate(id: String): Map<String, Any?> {
+            gateReads.add(id)
+            return mapOf(
+                "ok" to true,
+                "id" to id,
+                "proven" to true,
+                "gate" to mapOf(
+                    "outcome" to "PASSED",
+                    "code" to "GATE_PASSED",
+                    "proven" to true
+                )
+            )
+        }
     }
 
     private val hosted = FakeHosted()
@@ -261,6 +275,28 @@ class AppsRouterTest {
         val response = router(emptySet())
             .handle(signed(operatorSeed, "/v1/apps/demo/restart", "apps-012", "GET"), "op")
         assertEquals(405, (response as SuperResponse.Json).status)
+    }
+
+    // ---------------------------------------------------------------------- gate
+
+    @Test
+    fun `the last gate is a read, and running one is not reachable here`() {
+        val readOnly = router(setOf(PeerScope.APPS_READ))
+            .handle(signed(peerSeed, "/v1/apps/demo/gate", "apps-030"), "peer")
+        assertEquals(200, (readOnly as SuperResponse.Json).status)
+        assertEquals(true, body(readOnly)["proven"])
+        assertEquals(listOf("demo"), hosted.gateReads)
+
+        val denied = router(setOf(PeerScope.APPS_CALL))
+            .handle(signed(peerSeed, "/v1/apps/demo/gate", "apps-031"), "peer")
+        assertEquals(403, (denied as SuperResponse.Json).status)
+        assertEquals("SCOPE_REQUIRED", code(denied))
+
+        // There is no POST: measuring a program is an operator action on the
+        // loopback plane, so a paired device cannot hold the health endpoint open.
+        val noPost = router(setOf(PeerScope.APPS_READ))
+            .handle(signed(peerSeed, "/v1/apps/demo/gate", "apps-032", "POST"), "peer")
+        assertEquals(405, (noPost as SuperResponse.Json).status)
     }
 
     // -------------------------------------------------------------- the grant model

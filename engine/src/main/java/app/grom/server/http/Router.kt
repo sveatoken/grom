@@ -105,6 +105,16 @@ interface GromApi {
         mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
 
     /**
+     * Runs the deploy health gate for one running program (T-04).
+     *
+     * Operator-only because it is an action, not a reading: it holds the
+     * program's health endpoint open for up to the grace window and records the
+     * verdict that a measured release depends on.
+     */
+    fun appGate(body: String): Map<String, Any?> =
+        mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
+
+    /**
      * The operator-only proxy to one hosted program (T-16).
      *
      * This plane is loopback and bearer-authenticated, so "operator only" is not
@@ -232,6 +242,7 @@ class Router(
         Action.APP_RELEASES -> ok(api.appReleases(requireQuery(request, "id")))
         Action.APP_RELEASE -> ok(api.appCreateRelease(request.body))
         Action.APP_ROLLBACK -> ok(api.appRollback(request.body))
+        Action.APP_GATE -> ok(api.appGate(request.body))
         Action.AGENT_EXEC -> {
             val response = api.exec(requireOp(request.body), request.body)
             response.copy(
@@ -308,7 +319,8 @@ class Router(
         APP_RESTORE,
         APP_RELEASES,
         APP_RELEASE,
-        APP_ROLLBACK
+        APP_ROLLBACK,
+        APP_GATE
     }
 
     private class Route(val action: Action, val methods: Set<String>)
@@ -341,7 +353,8 @@ class Router(
             "/grom/v1/apps/restore" to Route(Action.APP_RESTORE, setOf("POST")),
             "/grom/v1/apps/releases" to Route(Action.APP_RELEASES, setOf("GET")),
             "/grom/v1/apps/release" to Route(Action.APP_RELEASE, setOf("POST")),
-            "/grom/v1/apps/rollback" to Route(Action.APP_ROLLBACK, setOf("POST"))
+            "/grom/v1/apps/rollback" to Route(Action.APP_ROLLBACK, setOf("POST")),
+            "/grom/v1/apps/gate" to Route(Action.APP_GATE, setOf("POST"))
         )
     }
 }

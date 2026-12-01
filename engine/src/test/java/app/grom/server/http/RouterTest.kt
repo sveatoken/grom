@@ -295,6 +295,11 @@ class AppsRoutesTest {
             lastRollbackBody = body
             return mapOf("ok" to true, "current" to "1.0.0")
         }
+        var lastGateBody: String? = null
+        override fun appGate(body: String): Map<String, Any?> {
+            lastGateBody = body
+            return mapOf("ok" to true, "id" to "wallet-api", "code" to "GATE_PASSED")
+        }
     }
 
     private fun request(
@@ -418,5 +423,37 @@ class AppsRoutesTest {
         val response = Router(Api()).handle(request("GET", "/grom/v1/apps/releases"))
         assertEquals(400, response.status)
         assertTrue(response.body.contains("BAD_REQUEST"))
+    }
+
+    @Test
+    fun `the deploy gate is an operator action behind the same token`() {
+        val api = Api()
+        val router = Router(api)
+        assertEquals(
+            401,
+            router.handle(request("POST", "/grom/v1/apps/gate", token = null, body = "{\"id\":\"wallet-api\"}")).status
+        )
+        val response = router.handle(
+            request("POST", "/grom/v1/apps/gate", body = "{\"id\":\"wallet-api\"}")
+        )
+        assertEquals(200, response.status)
+        assertTrue(api.lastGateBody!!.contains("wallet-api"))
+        // The gate is an action, never a GET.
+        assertEquals(405, router.handle(request("GET", "/grom/v1/apps/gate")).status)
+    }
+
+    @Test
+    fun `a release can ask to be measured before it is recorded`() {
+        val api = Api()
+        val response = Router(api).handle(
+            request(
+                "POST",
+                "/grom/v1/apps/release",
+                body = "{\"id\":\"wallet-api\",\"version\":\"1.1.0\",\"requireGate\":true,\"graceMs\":2000}"
+            )
+        )
+        assertEquals(200, response.status)
+        assertTrue(api.lastReleaseBody!!.contains("requireGate"))
+        assertTrue(api.lastReleaseBody!!.contains("graceMs"))
     }
 }

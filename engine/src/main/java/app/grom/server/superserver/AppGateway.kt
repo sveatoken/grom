@@ -61,6 +61,17 @@ interface AppGatewayPort {
     fun rollback(id: String): Map<String, Any?> =
         mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_AVAILABLE")
 
+    /**
+     * The last deploy health gate for one program (T-04).
+     *
+     * Read-only: it reports the verdict the manager already recorded and never
+     * runs a gate. `proven` is the gate's answer, not a state guessed from a
+     * process being alive — a program that restarted has not re-proven the
+     * release it is on.
+     */
+    fun gate(id: String): Map<String, Any?> =
+        mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_AVAILABLE")
+
     companion object {
 
         /** Used when the runtime installed no manager (the peripheral role). */

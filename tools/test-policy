@@ -934,6 +934,50 @@ check "a release version cannot be a path and a symlink is never followed" \
 check "a rollback stops the program first, and the seam exposes releases" \
   bash -c 'A=engine/src/main/java/app/grom/server/apps/AndroidAppManager.kt && B=$(awk "/fun rollback\(id: String\)/{f=1} f{print} f&&/^    }$/{exit}" "$A") && S=$(printf "%s" "$B" | grep -n "stop(id)" | head -1 | cut -d: -f1) && L=$(printf "%s" "$B" | grep -n "ReleaseStore.rollback" | head -1 | cut -d: -f1) && test -n "$S" && test -n "$L" && test "$S" -lt "$L" && G=engine/src/main/java/app/grom/server/superserver/AppGateway.kt && grep -q "fun releases(id: String)" "$G" && grep -q "fun rollback(id: String)" "$G" && grep -q "override fun releases(id: String)" engine/src/main/java/app/grom/server/ServerRuntime.kt && grep -q "override fun rollback(id: String)" engine/src/main/java/app/grom/server/ServerRuntime.kt'
 
+# 137. The deploy gate is a pure decision, and it is not the agent's gate (T-04).
+#      `core/HealthGate.kt` parses `GROM_READY <pid>` from the agent's stdout;
+#      the deploy gate judges a program's declared HTTP health endpoint. Folding
+#      them together would make "the agent said hello" and "the program serves"
+#      one signal, so the file must open no socket and import neither.
+check "the deploy gate is a pure decision, separate from the agent ready line" \
+  bash -c 'P=engine/src/main/java/app/grom/server/apps/HealthGate.kt && test -f "$P" && grep -qE "class HealthGate\\(" "$P" && grep -q "object HealthGateRunner" "$P" && grep -q "enum class GateOutcome" "$P" && grep -q "TIMED_OUT" "$P" && grep -q "UNSTABLE" "$P" && grep -q "GateOutcome.PASSED" "$P" && ! grep -qE "Socket|java\.net|import android\." "$P" && ! grep -q "import app.grom.server.core.HealthGate" "$P" && test -f engine/src/main/java/app/grom/server/core/HealthGate.kt && ! grep -rq "import app.grom.server.core.HealthGate" engine/src/main/java/app/grom/server/apps --include="*.kt"'
+
+# 138. A measured release passes the gate before anything is stored (T-04).
+#      The order is the whole point: if `ReleaseStore.create` ran first, a
+#      failing gate would leave a version on disk that nothing proved, and the
+#      answer `stored=false` would be a lie about a directory that exists.
+check "a measured release passes the gate before anything is stored" \
+  bash -c 'A=engine/src/main/java/app/grom/server/apps/AndroidAppManager.kt && C=$(awk "/fun createRelease\(/{f=1} f{print} f&&/^    }$/{exit}" "$A") && G=$(printf "%s" "$C" | grep -n "if (requireGate)" | head -1 | cut -d: -f1) && P=$(printf "%s" "$C" | grep -n "prove(id, graceMs = graceMs)" | head -1 | cut -d: -f1) && S=$(printf "%s" "$C" | grep -n "ReleaseStore.create" | head -1 | cut -d: -f1) && test -n "$G" && test -n "$P" && test -n "$S" && test "$G" -lt "$P" && test "$P" -lt "$S" && printf "%s" "$C" | grep -q "measured\[.ok.\] != true" && printf "%s" "$C" | grep -q "stored\" to false"'
+
+# 139. Running a gate is an operator action, reading the last one is a data-plane
+#      read (T-04). A paired device may see whether a release was proven; it may
+#      not make the server hold a program's health endpoint open for a grace
+#      window, which is what a gate does.
+check "the gate is a POST on the operator plane and a read on the data plane" \
+  bash -c 'R=engine/src/main/java/app/grom/server/http/Router.kt && grep -q "APP_GATE, setOf(\"POST\")" "$R" && grep -q "Action.APP_GATE -> ok(api.appGate(request.body))" "$R" && S=engine/src/main/java/app/grom/server/superserver/SuperRouter.kt && A=$(awk "/if \(tail == GATE_SEGMENT\)/{f=1} f{print} f&&/^        }$/{exit}" "$S") && test -n "$A" && printf "%s" "$A" | grep -q "APPS_READ" && printf "%s" "$A" | grep -q "hosted.gate(id)" && ! printf "%s" "$A" | grep -q "APPS_CONTROL" && grep -q "fun gate(id: String)" engine/src/main/java/app/grom/server/superserver/AppGateway.kt && grep -q "override fun gate(id: String)" engine/src/main/java/app/grom/server/ServerRuntime.kt'
+
+# 140. The health probe is one loopback request, and the manager does not keep a
+#      second one (T-04). A probe that could be aimed at another host would let a
+#      manifest turn Grom into a scanner; a probe that is one GET is what the
+#      gate and the watchdog share, so they cannot disagree about "up".
+check "the probe is one loopback request and the manager has no second one" \
+  bash -c 'P=engine/src/main/java/app/grom/server/apps/AppProbe.kt && A=engine/src/main/java/app/grom/server/apps/AndroidAppManager.kt && test -f "$P" && grep -q "InetSocketAddress(\"127.0.0.1\", port)" "$P" && ! grep -qE "0\.0\.0\.0|InetAddress\.getByName" "$P" && grep -q "AppProbe.get" "$A" && ! grep -qE "(^|[^a-zA-Z])Socket\\(\\)" "$A"'
+
+# 141. The control plane does not hold the runtime lock across a gate (T-04).
+#      A gate can block for the whole grace window; doing that under the lock
+#      that guards the server would stall every other request for a health check.
+check "the control plane takes the manager out of its lock before a gate" \
+  bash -c 'A=engine/src/main/java/app/grom/server/ServerRuntime.kt && F=$(awk "/override fun appCreateRelease/{f=1} f{print} f&&/^    }$/{exit}" "$A") && L=$(printf "%s" "$F" | grep -n "synchronized(lock)" | tail -1 | cut -d: -f1) && C=$(printf "%s" "$F" | grep -n "manager.createRelease" | head -1 | cut -d: -f1) && test -n "$L" && test -n "$C" && test "$L" -lt "$C" && G=$(awk "/override fun appGate/{f=1} f{print} f&&/^    }$/{exit}" "$A") && GL=$(printf "%s" "$G" | grep -n "synchronized(lock)" | tail -1 | cut -d: -f1) && GP=$(printf "%s" "$G" | grep -n "manager.prove" | head -1 | cut -d: -f1) && test -n "$GL" && test -n "$GP" && test "$GL" -lt "$GP"'
+
+
+# 142. `AppLayout.ensure()` returns the directory it could not create and null on
+#      success; `AppLayoutTest` asserts that. The manager used to invert it with
+#      an elvis, so `start` answered APP_DIRECTORY_FAILED on every success — no
+#      hosted program could ever start (T-04 found this while wiring the gate).
+check "the directory check treats null as success, not as failure" \
+  bash -c 'A=engine/src/main/java/app/grom/server/apps/AndroidAppManager.kt && ! grep -q "layout.ensure() ?:" "$A" && grep -q "if (layout.ensure() != null)" "$A" && grep -q "assertNull(layout.ensure())" engine/src/test/java/app/grom/server/apps/AppLayoutTest.kt'
+
+
 
 echo
 TOTAL=$((PASS + FAIL))

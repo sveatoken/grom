@@ -282,6 +282,7 @@ class SuperRouter(
      * | `GET /v1/apps` | `apps.read` |
      * | `GET /v1/apps/{id}` | `apps.read` |
      * | `GET /v1/apps/{id}/releases` | `apps.read` |
+     * | `GET /v1/apps/{id}/gate` | `apps.read` |
      * | `GET /v1/apps/{id}/logs` | `apps.control` |
      * | `POST /v1/apps/{id}/{start,stop,restart,reset}` | `apps.control` |
      * | `POST /v1/apps/{id}/rollback` | `apps.control` |
@@ -332,6 +333,14 @@ class SuperRouter(
             if (!hasScope(principal, PeerScope.APPS_READ)) return scopeRequired()
             if (request.method != "GET") return methodNotAllowed(request.method, "GET")
             return json(200, hosted.releases(id))
+        }
+
+        // T-04: the last measured gate is a reading, so `apps.read` is enough.
+        // Running a gate is an action and stays on the operator's loopback plane.
+        if (tail == GATE_SEGMENT) {
+            if (!hasScope(principal, PeerScope.APPS_READ)) return scopeRequired()
+            if (request.method != "GET") return methodNotAllowed(request.method, "GET")
+            return json(200, hosted.gate(id))
         }
 
         if (tail == ROLLBACK_SEGMENT) {
@@ -823,6 +832,9 @@ class SuperRouter(
         /** T-03: the stored versions of one program, and the rollback action. */
         const val RELEASES_SEGMENT: String = "/releases"
         const val ROLLBACK_SEGMENT: String = "/rollback"
+
+        /** T-04: the last measured deploy health gate of one program. */
+        const val GATE_SEGMENT: String = "/gate"
 
         /** The exact control words; anything else is `404`, never a default. */
         val CONTROL_ACTIONS: Set<String> = setOf("start", "stop", "restart", "reset")

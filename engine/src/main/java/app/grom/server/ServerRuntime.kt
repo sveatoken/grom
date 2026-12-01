@@ -10,6 +10,7 @@ import app.grom.server.agent.NodeAgentProcess
 import app.grom.server.apps.AndroidAppManager
 import app.grom.server.apps.AppLauncher
 import app.grom.server.apps.AppRegistry
+import app.grom.server.apps.HealthGate as DeployHealthGate
 import app.grom.server.apps.SpecResult
 import app.grom.server.audit.AuditStore
 import app.grom.server.cluster.FleetService
@@ -282,6 +283,17 @@ class ServerRuntime(
 
     private val lock = Any()
 
+    /**
+     * Serialises the one operator action that can block on a program: a deploy
+     * gate and a measured release (T-04).
+     *
+     * The control plane used to hold [lock] for a release, which serialised it
+     * but also stalled the whole server for the length of a health probe. This
+     * lock keeps the serialisation without keeping the stall. It is never taken
+     * while [lock] is held, so there is no lock-order inversion.
+     */
+    private val appDeployLock = Any()
+
     @Volatile
     private var token: String = ""
 
@@ -344,6 +356,8 @@ class ServerRuntime(
         override fun releases(id: String): Map<String, Any?> = appReleases(id)
 
         override fun rollback(id: String): Map<String, Any?> = appRollbackAction(id)
+
+        override fun gate(id: String): Map<String, Any?> = appGateState(id)
     }
 
     /** The catalogue the router may publish: ids, state and ports, no paths. */
@@ -357,7 +371,10 @@ class ServerRuntime(
                 "state" to entry["state"],
                 "health" to entry["health"],
                 "enabled" to entry["enabled"],
-                "restarts" to entry["restarts"]
+                "restarts" to entry["restarts"],
+                // T-04: the last measured gate, read-only and already scoped by
+                // the route that serves it.
+                "gate" to entry["gate"]
             )
         }
     }
@@ -1782,23 +1799,93 @@ class ServerRuntime(
     }
 
     /**
+     * T-04: the last measured deploy gate of one program.
+     *
+     * Read-only and address-free: the verdict, the code and whether it proved
+     * the release. It never runs a gate — that is an action and lives on the
+     * operator's loopback plane, so a paired device reading this cannot make the
+     * server hold a program's health endpoint open.
+     */
+    private fun appGateState(id: String): Map<String, Any?> = synchronized(lock) {
+        val manager = appManager
+            ?: return@synchronized mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+        if (appRegistry.get(id) == null) {
+            return@synchronized mapOf("ok" to false, "id" to id, "code" to "UNKNOWN_APP")
+        }
+        val entries = manager.status()["apps"] as? List<*>
+        val entry = entries?.mapNotNull { it as? Map<*, *> }?.firstOrNull { it["id"] == id }
+            ?: return@synchronized mapOf("ok" to false, "id" to id, "code" to "UNKNOWN_APP")
+        val gate = entry["gate"]
+        val proven = (gate as? Map<*, *>)?.get("proven") == true
+        linkedMapOf(
+            "ok" to true,
+            "id" to id,
+            "proven" to proven,
+            "gate" to gate
+        )
+    }
+
+    /**
      * T-03: records the installed code as a release.
      *
      * The version is the body's `version` and nothing else — not a path, not a
      * timestamp, not a guess. The store validates it again before it becomes a
      * directory name.
+     *
+     * `requireGate` (T-04) asks for a **measured** release: the deploy health
+     * gate runs before anything is copied and the release is stored only when it
+     * passed. The gate can hold the program's health endpoint open for up to the
+     * grace window, so the manager is taken out of [lock] first — a gate must
+     * not stall the server it supervises.
      */
-    override fun appCreateRelease(body: String): Map<String, Any?> = synchronized(lock) {
-        val manager = appManager ?: return@synchronized mapOf("ok" to false, "code" to "APPS_NOT_RUNNING")
+    override fun appCreateRelease(body: String): Map<String, Any?> {
         val parsed = app.grom.server.http.JsonParser.parseObjectOrNull(body)
-            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
         val id = parsed["id"] as? String
-            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
         val version = parsed["version"] as? String
-            ?: return@synchronized mapOf("ok" to false, "code" to "BAD_REQUEST")
-        val result = manager.createRelease(id, version)
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val requireGate = parsed["requireGate"] == true
+        val graceMs = (parsed["graceMs"] as? Number)?.toLong()
+            ?: DeployHealthGate.DEFAULT_GRACE_MS
+        val manager = synchronized(lock) { appManager }
+            ?: return mapOf("ok" to false, "code" to "APPS_NOT_RUNNING")
+        val result = synchronized(appDeployLock) {
+            manager.createRelease(id, version, requireGate, graceMs)
+        }
         if (result["ok"] == true) safeAudit("apps.release", id)
-        result
+        return result
+    }
+
+    /**
+     * T-04: runs the deploy health gate for one running program.
+     *
+     * Operator-only by virtue of the plane it lives on. It blocks for at most the
+     * grace window and records the verdict a measured release depends on. Like
+     * [appCreateRelease] it does not hold [lock] while probing.
+     */
+    override fun appGate(body: String): Map<String, Any?> {
+        val parsed = app.grom.server.http.JsonParser.parseObjectOrNull(body)
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val id = parsed["id"] as? String
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val required = (parsed["required"] as? Number)?.toInt()
+        val graceMs = (parsed["graceMs"] as? Number)?.toLong()
+        val manager = synchronized(lock) { appManager }
+            ?: return mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+        val result = synchronized(appDeployLock) {
+            if (required == null && graceMs == null) {
+                manager.prove(id)
+            } else {
+                manager.prove(
+                    id,
+                    required = required ?: DeployHealthGate.DEFAULT_REQUIRED,
+                    graceMs = graceMs ?: DeployHealthGate.DEFAULT_GRACE_MS
+                )
+            }
+        }
+        if (result["ok"] == true) safeAudit("apps.gate", id)
+        return result
     }
 
     /** T-03: the control-plane rollback, same action as the data-plane route. */
