@@ -1888,6 +1888,59 @@ class ServerRuntime(
         return result
     }
 
+    /**
+     * T-11: the deploy transaction for one staged candidate.
+     *
+     * The body names the program and the version that was staged for it
+     * (`releases/<version>.staging/`, produced by a source — T-12/T-13, not
+     * built). The optional `graceMs` / `required` / `intervalMs` bound the two
+     * health gates; the defaults are the plan's two passes within thirty seconds.
+     *
+     * Operator-only by construction: it lives on the loopback plane, and it is
+     * not exposed on the data plane at all. A deploy replaces the code a program
+     * runs, and there is no paired-device scope that should mean that.
+     *
+     * It never holds [lock] while a gate is open — the transaction can spend two
+     * grace windows probing — and it is serialized by [appDeployLock] so two
+     * deploys cannot interleave their swaps.
+     */
+    override fun appDeploy(body: String): Map<String, Any?> {
+        val parsed = app.grom.server.http.JsonParser.parseObjectOrNull(body)
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val id = parsed["id"] as? String
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val version = parsed["version"] as? String
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val required = (parsed["required"] as? Number)?.toInt()
+        val graceMs = (parsed["graceMs"] as? Number)?.toLong()
+        val intervalMs = (parsed["intervalMs"] as? Number)?.toLong()
+        val manager = synchronized(lock) { appManager }
+            ?: return mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+        val result = synchronized(appDeployLock) {
+            if (required == null && graceMs == null && intervalMs == null) {
+                manager.deploy(id, version)
+            } else {
+                manager.deploy(
+                    id,
+                    version,
+                    required = required ?: DeployHealthGate.DEFAULT_REQUIRED,
+                    graceMs = graceMs ?: DeployHealthGate.DEFAULT_GRACE_MS,
+                    intervalMs = intervalMs ?: DeployHealthGate.DEFAULT_INTERVAL_MS
+                )
+            }
+        }
+        val code = result["code"] as? String ?: "DEPLOY_UNKNOWN"
+        if (result["ok"] == true) {
+            safeAudit("apps.deploy", id)
+        } else {
+            // A refused candidate and a rolled-back deploy are different events,
+            // and the audit says which one happened rather than one word for both.
+            safeAudit("apps.deploy.failed", "$id $code")
+            if (result["rolledBack"] == true) safeAudit("apps.deploy.rolled_back", "$id $code")
+        }
+        return result
+    }
+
     /** T-03: the control-plane rollback, same action as the data-plane route. */
     override fun appRollback(body: String): Map<String, Any?> = synchronized(lock) {
         val manager = appManager ?: return@synchronized mapOf("ok" to false, "code" to "APPS_NOT_RUNNING")

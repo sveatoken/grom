@@ -351,6 +351,182 @@ class ReleaseStoreTest {
         assertTrue(staging.isDirectory)
     }
 
+    // ------------------------------------------------------------------ deploy
+
+    @Test
+    fun `promote renames a staged release and moves no pointer`() {
+        val app = layout(root())
+        writeApp(app, "old")
+        ReleaseStore.create(app, "1.0.0", 1_000L)
+        writeApp(app, "new")
+
+        val staging = ReleaseStore.stagingDir(app, "1.1.0")
+        assertTrue(staging.mkdirs())
+        File(staging, "version.txt").writeText("new")
+
+        val result = ok(ReleaseStore.promote(app, "1.1.0", 2_000L))
+
+        assertTrue(File(ReleaseStore.releaseDir(app, "1.1.0"), "version.txt").isFile)
+        assertFalse("the rename consumed the staging directory", staging.exists())
+        assertEquals("1.0.0", File(app.home, "current").readText().trim())
+        assertEquals("a promoted release is not current", "1.0.0", result.current)
+        assertFalse(
+            "promotion must not mark it proven; only publish does",
+            ReleaseStore.releases(app).first { it.version == "1.1.0" }.proven
+        )
+    }
+
+    @Test
+    fun `publish writes previous then current, and marks the release proven`() {
+        val app = layout(root())
+        writeApp(app, "one")
+        ReleaseStore.create(app, "1.0.0", 1_000L)
+        writeApp(app, "two")
+        val staging = ReleaseStore.stagingDir(app, "1.1.0")
+        assertTrue(staging.mkdirs())
+        File(staging, "version.txt").writeText("two")
+        ok(ReleaseStore.promote(app, "1.1.0", 2_000L))
+
+        val result = ok(ReleaseStore.publish(app, "1.1.0", 3_000L))
+
+        assertEquals("1.1.0", result.current)
+        assertEquals("1.0.0", result.previous)
+        assertEquals("1.1.0", File(app.home, "current").readText().trim())
+        assertEquals("1.0.0", File(app.home, "previous").readText().trim())
+        assertTrue(
+            "publish is what makes a release proven",
+            ReleaseStore.releases(app).first { it.version == "1.1.0" }.proven
+        )
+    }
+
+    @Test
+    fun `publish refuses a release that was never promoted`() {
+        val app = layout(root())
+        writeApp(app, "one")
+
+        assertEquals(
+            ReleaseStore.Codes.RELEASE_NOT_FOUND,
+            code(ReleaseStore.publish(app, "9.9.9", 1_000L))
+        )
+    }
+
+    @Test
+    fun `promote refuses a staging tree that is not there`() {
+        val app = layout(root())
+        writeApp(app, "one")
+
+        assertEquals(
+            ReleaseStore.Codes.STAGING_MISSING,
+            code(ReleaseStore.promote(app, "1.1.0", 1_000L))
+        )
+    }
+
+    @Test
+    fun `install replaces the live code and parks what it replaced`() {
+        val app = layout(root())
+        writeApp(app, "old")
+        ReleaseStore.create(app, "1.0.0", 1_000L)
+        val staging = ReleaseStore.stagingDir(app, "1.1.0")
+        assertTrue(staging.mkdirs())
+        File(staging, "version.txt").writeText("staged")
+        ok(ReleaseStore.promote(app, "1.1.0", 2_000L))
+
+        ok(ReleaseStore.install(app, "1.1.0", keepPrevious = true))
+
+        assertEquals("staged", marker(app))
+        assertEquals("1.0.0", File(app.home, "current").readText().trim())
+        val parked = File(app.home, AppLayout.APP + ReleaseStore.PREVIOUS_SUFFIX)
+        assertEquals("the replaced code is parked, not lost", "old",
+            File(parked, "version.txt").readText())
+    }
+
+    @Test
+    fun `install without keep replaces the code and leaves nothing parked`() {
+        val app = layout(root())
+        writeApp(app, "old")
+        ReleaseStore.create(app, "1.0.0", 1_000L)
+
+        ok(ReleaseStore.install(app, "1.0.0"))
+
+        assertEquals("old", marker(app))
+        assertFalse(File(app.home, AppLayout.APP + ReleaseStore.PREVIOUS_SUFFIX).exists())
+    }
+
+    @Test
+    fun `restorePrevious puts the parked code back and moves no pointer`() {
+        val app = layout(root())
+        writeApp(app, "old")
+        ReleaseStore.create(app, "1.0.0", 1_000L)
+        val staging = ReleaseStore.stagingDir(app, "1.1.0")
+        assertTrue(staging.mkdirs())
+        File(staging, "version.txt").writeText("staged")
+        ok(ReleaseStore.promote(app, "1.1.0", 2_000L))
+        ok(ReleaseStore.install(app, "1.1.0", keepPrevious = true))
+
+        ok(ReleaseStore.restorePrevious(app))
+
+        assertEquals("old", marker(app))
+        assertEquals("1.0.0", File(app.home, "current").readText().trim())
+        assertFalse(
+            File(app.home, AppLayout.APP + ReleaseStore.PREVIOUS_SUFFIX).exists()
+        )
+    }
+
+    @Test
+    fun `restoring when nothing was parked is a named refusal`() {
+        val app = layout(root())
+        writeApp(app, "old")
+
+        assertEquals(ReleaseStore.Codes.NOTHING_TO_RESTORE, code(ReleaseStore.restorePrevious(app)))
+        assertEquals("old", marker(app))
+    }
+
+    @Test
+    fun `discardPrevious drops the parked code`() {
+        val app = layout(root())
+        writeApp(app, "old")
+        val parked = File(app.home, AppLayout.APP + ReleaseStore.PREVIOUS_SUFFIX)
+        assertTrue(parked.mkdirs())
+        File(parked, "version.txt").writeText("old")
+
+        assertTrue(ReleaseStore.discardPrevious(app))
+        assertFalse(parked.exists())
+        assertTrue("discarding nothing is a success", ReleaseStore.discardPrevious(app))
+    }
+
+    @Test
+    fun `commit still promotes and publishes in one call`() {
+        val app = layout(root())
+        writeApp(app, "one")
+        ReleaseStore.create(app, "1.0.0", 1_000L)
+        val staging = ReleaseStore.stagingDir(app, "1.1.0")
+        assertTrue(staging.mkdirs())
+        File(staging, "version.txt").writeText("two")
+
+        val result = ok(ReleaseStore.commit(app, "1.1.0", proven = true, nowMs = 2_000L))
+
+        assertEquals("1.1.0", result.current)
+        assertEquals("1.0.0", result.previous)
+        assertTrue(ReleaseStore.releases(app).first().proven)
+    }
+
+    @Test
+    fun `commit with proven false promotes without publishing`() {
+        val app = layout(root())
+        writeApp(app, "one")
+        ReleaseStore.create(app, "1.0.0", 1_000L)
+        val staging = ReleaseStore.stagingDir(app, "1.1.0")
+        assertTrue(staging.mkdirs())
+        File(staging, "version.txt").writeText("two")
+
+        ok(ReleaseStore.commit(app, "1.1.0", proven = false, nowMs = 2_000L))
+
+        assertEquals("promoting is not publishing", "1.0.0",
+            File(app.home, "current").readText().trim())
+        val stored = ReleaseStore.releases(app).first { it.version == "1.1.0" }
+        assertFalse(stored.proven)
+    }
+
     // ------------------------------------------------------------------ grammar
 
     @Test

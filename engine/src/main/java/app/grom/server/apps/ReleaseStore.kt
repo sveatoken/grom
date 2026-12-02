@@ -66,6 +66,16 @@ object ReleaseStore {
     /** The name `app/` is parked under for the length of one swap. */
     const val SWAP_SUFFIX: String = ".swap"
 
+    /**
+     * The name the *replaced* `app/` is parked under (T-11).
+     *
+     * A deploy that cannot prove its candidate on the stable port has to put the
+     * code it replaced back, and there may be no recorded release to put back
+     * (the first deploy of a program has no `current`). Parked here it is one
+     * rename away, and it is deleted as soon as the deploy publishes.
+     */
+    const val PREVIOUS_SUFFIX: String = ".old"
+
     /** Five by default: current + previous + three older, proven ones (§G.5). */
     const val DEFAULT_RETAIN: Int = 5
 
@@ -107,6 +117,7 @@ object ReleaseStore {
         const val STAGING_MISSING = "RELEASE_STAGING_MISSING"
         const val RELEASE_NOT_FOUND = "RELEASE_NOT_FOUND"
         const val NOTHING_TO_ROLL_BACK = "NOTHING_TO_ROLL_BACK"
+        const val NOTHING_TO_RESTORE = "NOTHING_TO_RESTORE"
         const val STATE_BROKEN = "RELEASE_STATE_BROKEN"
         const val UNREADABLE = "RELEASE_UNREADABLE"
         const val UNSAFE_FILE = "RELEASE_UNSAFE_FILE"
@@ -301,23 +312,23 @@ object ReleaseStore {
     }
 
     /**
-     * Promotes `releases/<version>.staging/` to `releases/<version>/`.
+     * Promotes `releases/<version>.staging/` to `releases/<version>/`, and moves
+     * no pointer.
      *
-     * This is the step a deploy calls after the candidate answered its health
-     * probe on the temporary port. The rename is the atomic moment: before it,
-     * nothing is visible under the final name; after it, the release exists but
-     * is not live until the pointers move.
+     * This is the atomic half of a deploy: before the rename nothing is visible
+     * under the final name, after it the release exists but is not live. Step 5
+     * of §G.4 is exactly this, and step 8 (the pointers) is [publish] — that is
+     * why they are two methods and not one: a crash between them leaves the old
+     * release current, which is the property the plan asks for.
      *
-     * With `proven = false` the release is stored and **left unproven** — the
-     * pointers do not move, and retention will not prune it, because a release
-     * that never proved itself is not something this class may delete.
+     * With `proven = false` the metadata says so, and [publish] rewrites it when
+     * the release actually passed its gate.
      */
-    fun commit(
+    fun promote(
         layout: AppLayout,
         version: String,
-        proven: Boolean,
         nowMs: Long,
-        retain: Int = DEFAULT_RETAIN
+        proven: Boolean = false
     ): Result {
         if (!isValidVersion(version)) return Result.Refused(Codes.BAD_VERSION)
         val staging = stagingDir(layout, version)
@@ -348,31 +359,172 @@ object ReleaseStore {
         if (!writeMeta(layout, version, proven, nowMs, measured)) {
             return Result.Refused(Codes.METADATA_FAILED)
         }
+        return Result.Ok(
+            version = version,
+            current = before.current,
+            previous = before.previous,
+            bytes = measured.bytes,
+            files = measured.files
+        )
+    }
 
-        var current = before.current
-        var previous = before.previous
-        if (proven) {
-            // `previous` first, `current` last: a crash in between leaves the
-            // release that was running as the one `current` names (§G.4).
-            previous = before.current
-            current = version
-            if (!writePointer(previousFile(layout), previous)) {
-                return Result.Refused(Codes.POINTER_FAILED)
-            }
-            if (!writePointer(currentFile(layout), current)) {
-                return Result.Refused(Codes.POINTER_FAILED)
-            }
+    /**
+     * Makes a promoted release the live one: metadata `proven`, then `previous`,
+     * then `current` **last** (§G.4 step 8).
+     *
+     * This is the deploy's last write and the only one that changes what
+     * `current` names, so it is deliberately separate from [promote] and from
+     * [install]: the transaction calls it only after the release answered its
+     * health probe on the stable port.
+     *
+     * If `current` cannot be written the `previous` pointer is put back to what
+     * it was, so a half-published store does not claim that the release which is
+     * still live has become the rollback target. The caller is expected to undo
+     * the code it installed in that case; the pointers are not left pointing at
+     * a release that was never made current.
+     */
+    fun publish(
+        layout: AppLayout,
+        version: String,
+        nowMs: Long,
+        retain: Int = DEFAULT_RETAIN
+    ): Result {
+        if (!isValidVersion(version)) return Result.Refused(Codes.BAD_VERSION)
+        val target = releaseDir(layout, version)
+        if (!target.isDirectory) return Result.Refused(Codes.RELEASE_NOT_FOUND)
+        val before = pointers(layout)
+        if (before.broken) return Result.Refused(Codes.STATE_BROKEN)
+        val measured = scan(target)
+        measured.problem?.let { return Result.Refused(it) }
+
+        if (!writeMeta(layout, version, proven = true, nowMs = nowMs, measured = measured)) {
+            return Result.Refused(Codes.METADATA_FAILED)
+        }
+        if (!writePointer(previousFile(layout), before.current)) {
+            return Result.Refused(Codes.POINTER_FAILED)
+        }
+        if (!writePointer(currentFile(layout), version)) {
+            // Best effort: the release that is still live must stay the one
+            // `previous` would have gone back to.
+            writePointer(previousFile(layout), before.previous)
+            return Result.Refused(Codes.POINTER_FAILED)
         }
 
         val retained = retain(layout, retain, nowMs)
         return Result.Ok(
             version = version,
-            current = current,
-            previous = previous,
+            current = version,
+            previous = before.current,
             bytes = measured.bytes,
             files = measured.files,
             reclaimed = (retained as? Result.Ok)?.reclaimed ?: 0L
         )
+    }
+
+    /**
+     * Promotes **and** publishes in one call.
+     *
+     * This is the operation a successful deploy (T-11) finishes with, and the
+     * shape the operator-driven `AndroidAppManager.createRelease` already used:
+     * the code that is installed is copied under a version and the two pointer
+     * files move. It is [promote] followed by [publish] — the same two steps, in
+     * the same order, with the same refusals.
+     *
+     * [proven] records what the caller knows. `createRelease` passes `true`:
+     * the operator chose to keep the code that is installed, which is the
+     * assertion this flag means. The deploy transaction does **not** use this
+     * method: it needs [promote] first, then its stable-port gate, and only then
+     * [publish].
+     */
+    fun commit(
+        layout: AppLayout,
+        version: String,
+        proven: Boolean,
+        nowMs: Long,
+        retain: Int = DEFAULT_RETAIN
+    ): Result {
+        val promoted = promote(layout, version, nowMs, proven = proven)
+        if (promoted is Result.Refused) return promoted
+        val ok = promoted as Result.Ok
+        if (!proven) {
+            val retained = retain(layout, retain, nowMs)
+            return ok.copy(reclaimed = (retained as? Result.Ok)?.reclaimed ?: 0L)
+        }
+        return publish(layout, version, nowMs, retain)
+    }
+
+    /**
+     * Materialises an already-stored release into `app/`, and moves no pointer
+     * (T-11).
+     *
+     * The deploy needs this as its own step because the launcher always runs
+     * `app/`: §G.4 starts the candidate on a temporary port *from the staging
+     * directory*, then starts it again on the stable port *from the live
+     * directory*. The old `app/` is parked at `app.old` when [keepPrevious] is
+     * true, which is what lets a failed stable-port gate put back code that was
+     * never recorded as a release (the first deploy has no `current`).
+     */
+    fun install(
+        layout: AppLayout,
+        version: String,
+        keepPrevious: Boolean = false
+    ): Result {
+        if (!isValidVersion(version)) return Result.Refused(Codes.BAD_VERSION)
+        val source = releaseDir(layout, version)
+        if (!source.isDirectory) return Result.Refused(Codes.RELEASE_NOT_FOUND)
+        val pointers = pointers(layout)
+        if (pointers.broken) return Result.Refused(Codes.STATE_BROKEN)
+        val measured = scan(source)
+        measured.problem?.let { return Result.Refused(it) }
+        val free = freeBytes(layout)
+        if (free > 0 && measured.bytes + DISK_MARGIN_BYTES > free) {
+            return Result.Refused(Codes.INSUFFICIENT_SPACE)
+        }
+        if (!materialise(layout, source, keepPrevious)) {
+            return Result.Refused(Codes.SWAP_FAILED)
+        }
+        return Result.Ok(
+            version = version,
+            current = pointers.current,
+            previous = pointers.previous,
+            bytes = measured.bytes,
+            files = measured.files
+        )
+    }
+
+    /**
+     * Puts the code [install] replaced back into `app/`, through the same swap.
+     *
+     * It is not [rollback]: nothing in `releases/` is touched and no pointer
+     * moves, because the release that was live is still the one `current` names.
+     * Used when a deploy's candidate passed the staging gate and failed on the
+     * stable port.
+     */
+    fun restorePrevious(layout: AppLayout): Result {
+        val parked = File(layout.home, AppLayout.APP + PREVIOUS_SUFFIX)
+        if (!parked.isDirectory || isSymlink(parked)) {
+            return Result.Refused(Codes.NOTHING_TO_RESTORE)
+        }
+        val measured = scan(parked)
+        measured.problem?.let { return Result.Refused(it) }
+        if (!materialise(layout, parked, keepPrevious = false)) {
+            return Result.Refused(Codes.SWAP_FAILED)
+        }
+        parked.deleteRecursively()
+        val pointers = pointers(layout)
+        return Result.Ok(
+            version = pointers.current.orEmpty(),
+            current = pointers.current,
+            previous = pointers.previous,
+            bytes = measured.bytes,
+            files = measured.files
+        )
+    }
+
+    /** Deletes the parked copy once a deploy published; true when none is left. */
+    fun discardPrevious(layout: AppLayout): Boolean {
+        val parked = File(layout.home, AppLayout.APP + PREVIOUS_SUFFIX)
+        return !parked.exists() || parked.deleteRecursively()
     }
 
     /**
@@ -484,16 +636,11 @@ object ReleaseStore {
         retain: Int,
         nowMs: Long
     ): Result {
-        val source = releaseDir(layout, target)
-        val measured = scan(source)
-        measured.problem?.let { return Result.Refused(it) }
-        val free = freeBytes(layout)
-        if (free > 0 && measured.bytes + DISK_MARGIN_BYTES > free) {
-            return Result.Refused(Codes.INSUFFICIENT_SPACE)
-        }
-
-        val copied = materialise(layout, source)
-        copied.problem?.let { return Result.Refused(it) }
+        // The same file swap the deploy uses; the only difference is that a
+        // rollback moves the pointers with it.
+        val installed = install(layout, target, keepPrevious = false)
+        if (installed is Result.Refused) return installed
+        val ok = installed as Result.Ok
 
         // `previous` first, `current` last (see the class note).
         if (!writePointer(previousFile(layout), pointers.current)) {
@@ -508,8 +655,8 @@ object ReleaseStore {
             version = target,
             current = target,
             previous = pointers.current,
-            bytes = measured.bytes,
-            files = measured.files,
+            bytes = ok.bytes,
+            files = ok.files,
             reclaimed = (retained as? Result.Ok)?.reclaimed ?: 0L
         )
     }
@@ -518,33 +665,35 @@ object ReleaseStore {
      * Copies one stored release back over `app/` through `app.swap`.
      *
      * `app/` is renamed aside, the copy takes its place, and the old directory
-     * is deleted. If the second rename fails the old directory is put back, so
-     * a failed swap leaves the program exactly as it was.
+     * is deleted — unless [keepPrevious] is set, in which case it stays at
+     * `app.old` so a failed stable-port gate can put it back (T-11). If the
+     * second rename fails the old directory is put back, so a failed swap
+     * leaves the program exactly as it was.
      */
-    private fun materialise(layout: AppLayout, source: File): Copy {
+    private fun materialise(layout: AppLayout, source: File, keepPrevious: Boolean = false): Boolean {
         val swap = File(layout.home, AppLayout.APP + SWAP_SUFFIX)
         swap.deleteRecursively()
-        if (!swap.mkdirs()) return Copy(problem = Codes.DIRECTORY_FAILED)
+        if (!swap.mkdirs()) return false
         val copied = copy(source, swap)
-        copied.problem?.let { code ->
+        if (copied.problem != null) {
             swap.deleteRecursively()
-            return Copy(problem = code)
+            return false
         }
 
         val live = layout.appDir
-        val old = File(layout.home, AppLayout.APP + ".old")
+        val old = File(layout.home, AppLayout.APP + PREVIOUS_SUFFIX)
         old.deleteRecursively()
         if (live.exists() && !live.renameTo(old)) {
             swap.deleteRecursively()
-            return Copy(problem = Codes.SWAP_FAILED)
+            return false
         }
         if (!swap.renameTo(live)) {
             if (old.exists()) old.renameTo(live)
             swap.deleteRecursively()
-            return Copy(problem = Codes.SWAP_FAILED)
+            return false
         }
-        old.deleteRecursively()
-        return copied
+        if (!keepPrevious) old.deleteRecursively()
+        return true
     }
 
     /**

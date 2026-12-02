@@ -45,6 +45,8 @@ class AndroidAppManager(
     )
 
     private val lock = Any()
+    /** One deploy at a time (T-11); it is not [lock], which a gate must not hold. */
+    private val deployLock = Any()
     private val running = HashMap<String, Running>()
     private val supervisors = HashMap<String, AppSupervisor>()
     private val buffers = HashMap<String, AppLogBuffer>()
@@ -319,37 +321,239 @@ class AndroidAppManager(
             if (entry == null || !entry.process.isAlive) null else ports[id]
         } ?: return error("APP_NOT_RUNNING", id)
 
+        val verdict = measure(
+            spec, port, required, grace, intervalMs,
+            alive = { synchronized(lock) { running[id]?.process?.isAlive == true } }
+        )
+        recordGate(id, verdict)
+        return gateAnswer(id, verdict)
+    }
+
+    /**
+     * Deploys a candidate that is already staged (T-11, master plan §G.4).
+     *
+     * The input is `releases/<version>.staging/`, produced by a source (T-12/T-13,
+     * not built); without one the transaction refuses in `PREFLIGHT` with
+     * `DEPLOY_STAGING_MISSING` and touches nothing. The output is [AppDeploy]'s
+     * report: which step ran, what the two gates said, and whether the previous
+     * code is live again.
+     *
+     * What this method adds to [AppDeploy] is every effect, and each one is where
+     * the care is:
+     *
+     *  - the **candidate** is launched from the staging directory, never from
+     *    `app/`, so the code being replaced is not what is being measured;
+     *  - its port comes from [AppPorts] and is never the stable one, and it is
+     *    **not** remembered in [ports]: a temporary port is not this program's
+     *    port (§G.7 keeps the stable port across deploys);
+     *  - the candidate is not registered in [running], so `status()`, the
+     *    supervisor and the gateway cannot see a program that is not live;
+     *  - the second gate is the same [measure] the supervisor and [prove] use, on
+     *    the port a caller will actually dial, and its verdict is recorded for
+     *    `status()` / `GET /v1/apps/{id}/gate`;
+     *  - [lock] is never held across a gate, so a 30-second deploy cannot stall
+     *    the server it is deploying into.
+     *
+     * One deploy at a time per manager: [deployLock] serializes the transaction.
+     * It does **not** serialize a control action that arrives mid-deploy
+     * ([start]/[stop] have their own lock and their own meaning) — the same
+     * property `rollback` already has, and the operator plane is one caller.
+     */
+    fun deploy(
+        id: String,
+        version: String,
+        required: Int = HealthGate.DEFAULT_REQUIRED,
+        graceMs: Long = HealthGate.DEFAULT_GRACE_MS,
+        intervalMs: Long = HealthGate.DEFAULT_INTERVAL_MS
+    ): Map<String, Any?> {
+        val spec = registry.get(id) ?: return error("UNKNOWN_APP", id)
+        if (runtime.missing() != null) return error(AppCodes.RUNTIME_MISSING, id)
+        // D128: the candidate would start without its credential, and a deploy
+        // that cannot deliver secrets is a deploy that fails later in a worse way.
+        if (registry.unreadableSecrets(id).isNotEmpty()) {
+            return error(AppCodes.SECRET_UNREADABLE, id)
+        }
+
+        val layout = AppLayout(rootDir, id)
+        val pointers = ReleaseStore.pointers(layout)
+        val staging = ReleaseStore.stagingDir(layout, version)
+        val grace = graceMs.coerceIn(HealthGate.MIN_GRACE_MS, HealthGate.MAX_GRACE_MS)
+        val needs = required.coerceIn(1, HealthGate.MAX_REQUIRED)
+
+        var candidate: Process? = null
+
+        fun killCandidate() {
+            val process = candidate ?: return
+            candidate = null
+            runCatching { process.destroy() }
+            val deadline = System.currentTimeMillis() + STOP_GRACE_MS
+            while (process.isAlive && System.currentTimeMillis() < deadline) {
+                runCatching { Thread.sleep(50) }
+            }
+            if (process.isAlive) runCatching { process.destroyForcibly() }
+        }
+
+        val effects = AppDeploy.Effects(
+            preflight = {
+                when {
+                    !ReleaseStore.isValidVersion(version) -> ReleaseStore.Codes.BAD_VERSION
+                    pointers.broken -> ReleaseStore.Codes.STATE_BROKEN
+                    !staging.isDirectory -> AppDeploy.Codes.STAGING_MISSING
+                    !File(staging, spec.entry).isFile -> AppCodes.ENTRY_MISSING
+                    else -> null
+                }
+            },
+            startCandidate = {
+                val stable = synchronized(lock) { ports[id] }
+                val bound = AppPorts.resolve(
+                    requested = null,
+                    preferred = null,
+                    isFree = { port -> port != stable && isFree(port) }
+                ) as? AppPorts.Choice.Bound
+                if (bound == null) {
+                    null
+                } else {
+                    candidate = spawn(spec, layout, bound.port, staging, "candidate: ")
+                    if (candidate == null) null else bound.port
+                }
+            },
+            gateCandidate = { port ->
+                measure(
+                    spec, port, needs, grace, intervalMs,
+                    alive = { candidate?.isAlive == true }
+                )
+            },
+            stopCandidate = { killCandidate() },
+            stopProgram = { stop(id) },
+            promote = {
+                (ReleaseStore.promote(layout, version, clock()) as? ReleaseStore.Result.Refused)?.code
+            },
+            install = { target ->
+                val result = ReleaseStore.install(layout, target, keepPrevious = true)
+                (result as? ReleaseStore.Result.Refused)?.code
+            },
+            startProgram = {
+                val result = start(id)
+                if (result["ok"] == true) null else (result["code"] as? String
+                    ?: AppDeploy.Codes.STABLE_START_FAILED)
+            },
+            gateProgram = {
+                val port = synchronized(lock) {
+                    val entry = running[id]
+                    if (entry != null && entry.process.isAlive) ports[id] else null
+                }
+                val verdict = if (port == null) {
+                    // The start answered `ok` but there is no live process to
+                    // measure; saying "failed" is the only honest answer.
+                    HealthGate(required = needs, graceMs = grace, clock = clock).let { gate ->
+                        gate.open(clock())
+                        gate.onExit(null, clock())
+                    }
+                } else {
+                    measure(
+                        spec, port, needs, grace, intervalMs,
+                        alive = { synchronized(lock) { running[id]?.process?.isAlive == true } }
+                    )
+                }
+                recordGate(id, verdict)
+                verdict
+            },
+            publish = {
+                (ReleaseStore.publish(layout, version, clock()) as? ReleaseStore.Result.Refused)?.code
+            },
+            restorePrevious = {
+                (ReleaseStore.restorePrevious(layout) as? ReleaseStore.Result.Refused)?.code
+            },
+            discardCandidate = {
+                killCandidate()
+                if (staging.deleteRecursively()) {
+                    synchronized(lock) { bufferFor(id).append("deploy: staging discarded") }
+                }
+            },
+            finish = {
+                ReleaseStore.discardPrevious(layout)
+            }
+        )
+
+        val report = synchronized(deployLock) { AppDeploy.run(version, pointers.current, effects) }
+        // A process that outlived its step (a refused gate that raced a start, a
+        // transaction branch nobody planned for) is not left running.
+        killCandidate()
+
+        synchronized(lock) {
+            bufferFor(id).append(
+                "deploy: ${report.code} at ${report.step.name.lowercase()}" +
+                    if (report.rolledBack) " (previous code is live again)" else ""
+            )
+        }
+        logSink("apps: $id deploy ${report.code} (${report.step.name})")
+        val after = ReleaseStore.pointers(layout)
+        return linkedMapOf(
+            "ok" to report.deployed,
+            "id" to id,
+            "version" to version,
+            "code" to report.code,
+            "step" to report.step.name,
+            "deployed" to report.deployed,
+            "rolledBack" to report.rolledBack,
+            "current" to after.current,
+            "previous" to after.previous,
+            "candidate" to report.candidate?.let { gateAnswer(id, it) },
+            "stable" to report.stable?.let { gateAnswer(id, it) },
+            "restoreCode" to report.restoreCode,
+            "detail" to report.detail
+        )
+    }
+
+    /**
+     * One gate run against one port, with the clock and the sleep injected.
+     *
+     * The single measurement path: [prove] and both gates of a deploy call it, so
+     * "the gate passed" cannot mean two different things depending on who asked.
+     */
+    private fun measure(
+        spec: AppSpec,
+        port: Int,
+        required: Int,
+        graceMs: Long,
+        intervalMs: Long,
+        alive: () -> Boolean
+    ): GateVerdict {
         val gate = HealthGate(
             required = required.coerceIn(1, HealthGate.MAX_REQUIRED),
-            graceMs = grace,
+            graceMs = graceMs,
             clock = clock
         )
         gate.open(clock())
-        val verdict = HealthGateRunner.run(
+        return HealthGateRunner.run(
             gate = gate,
             probe = { AppProbe.get(port, spec.healthPath, spec.restart.healthTimeoutMs) },
-            alive = { synchronized(lock) { running[id]?.process?.isAlive == true } },
+            alive = alive,
             nap = { delayMs -> runCatching { Thread.sleep(delayMs) } },
             intervalMs = intervalMs,
             clock = clock
         )
+    }
+
+    private fun recordGate(id: String, verdict: GateVerdict) {
         synchronized(lock) {
             gates[id] = verdict
             bufferFor(id).append("gate: ${verdict.code} (${verdict.detail})")
         }
         logSink("apps: $id gate ${verdict.code}")
-        return linkedMapOf(
-            "ok" to verdict.proven,
-            "id" to id,
-            "outcome" to verdict.outcome.name,
-            "code" to verdict.code,
-            "proven" to verdict.proven,
-            "probes" to verdict.probes,
-            "successes" to verdict.successes,
-            "elapsedMs" to verdict.elapsedMs,
-            "detail" to verdict.detail
-        )
     }
+
+    private fun gateAnswer(id: String, verdict: GateVerdict): Map<String, Any?> = linkedMapOf(
+        "ok" to verdict.proven,
+        "id" to id,
+        "outcome" to verdict.outcome.name,
+        "code" to verdict.code,
+        "proven" to verdict.proven,
+        "probes" to verdict.probes,
+        "successes" to verdict.successes,
+        "elapsedMs" to verdict.elapsedMs,
+        "detail" to verdict.detail
+    )
 
     /**
      * Rolls one program back to its previous release (T-03).
@@ -585,14 +789,8 @@ class AndroidAppManager(
             supervisor.onExit(-1, clock())
             return
         }
-        val builder = ProcessBuilder(launch.argv)
-        builder.directory(File(launch.workingDirectory))
-        builder.environment().clear()
-        builder.environment().putAll(launch.environment)
-        builder.redirectErrorStream(true)
-
-        val process = runCatching { builder.start() }.getOrElse { e ->
-            bufferFor(spec.id).append("supervisor: cannot start (${e.javaClass.simpleName})")
+        val process = start(launch) ?: run {
+            bufferFor(spec.id).append("supervisor: cannot start")
             val directive = supervisor.onExit(-1, clock())
             if (directive is AppDirective.Relaunch) scheduleRelaunch(spec.id, clock() + directive.delayMs)
             return
@@ -610,18 +808,54 @@ class AndroidAppManager(
         logSink("apps: ${spec.id} started on 127.0.0.1:$port")
     }
 
+    /**
+     * Launches one program from [codeDir] (T-11: `app/` or a staging tree).
+     *
+     * Deliberately **not** registered in [running]: a deploy candidate is not the
+     * program, and the supervisor, the status document and the gateway must not
+     * see it as one. The caller owns the process and kills it.
+     */
+    private fun spawn(spec: AppSpec, layout: AppLayout, port: Int, codeDir: File, label: String): Process? {
+        val launch = runCatching { AppLauncher.build(runtime, spec, layout, port, codeDir) }
+            .getOrElse { failure ->
+                synchronized(lock) {
+                    bufferFor(spec.id)
+                        .append("deploy: cannot build the candidate (${failure.javaClass.simpleName})")
+                }
+                return null
+            }
+        val process = start(launch) ?: run {
+            synchronized(lock) { bufferFor(spec.id).append("deploy: cannot start the candidate") }
+            return null
+        }
+        val buffer = synchronized(lock) { bufferFor(spec.id) }
+        pump(process, spec.id, buffer, null, label)
+        return process
+    }
+
+    /** The one `ProcessBuilder` call, shared by a live start and a deploy candidate. */
+    private fun start(launch: AppLauncher.Launch): Process? {
+        val builder = ProcessBuilder(launch.argv)
+        builder.directory(File(launch.workingDirectory))
+        builder.environment().clear()
+        builder.environment().putAll(launch.environment)
+        builder.redirectErrorStream(true)
+        return runCatching { builder.start() }.getOrNull()
+    }
+
     private fun pump(
         process: Process,
         id: String,
         buffer: AppLogBuffer,
-        writer: java.io.Writer?
+        writer: java.io.Writer?,
+        label: String = ""
     ): Thread = Thread({
         try {
             BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
                 var line = reader.readLine()
                 while (line != null) {
                     val clean = AppLogBuffer.normalise(line)
-                    buffer.append(clean)
+                    buffer.append(label + clean)
                     runCatching { writer?.write(clean + "\n") }
                     line = reader.readLine()
                 }

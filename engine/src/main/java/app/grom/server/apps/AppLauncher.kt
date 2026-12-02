@@ -43,16 +43,21 @@ object AppLauncher {
      * @param spec    the validated definition
      * @param layout  the application's directory tree
      * @param port    the port the supervisor decided on
+     * @param codeDir where the program's own files are read from; `app/` for a
+     *   live program, `releases/<version>.staging/` for a deploy candidate
+     *   (T-11). The entry point is resolved **inside** this directory, so a
+     *   candidate is never launched from the code it is about to replace.
      */
     fun build(
         runtime: Runtime,
         spec: AppSpec,
         layout: AppLayout,
-        port: Int
+        port: Int,
+        codeDir: File = layout.appDir
     ): Launch {
         require(runtime.missing() == null) { "app runtime incomplete: ${runtime.missing()}" }
 
-        val entry = layout.entryFile(spec)
+        val entry = File(codeDir, spec.entry)
         val argv = ArrayList<String>(4 + spec.args.size)
         argv.add(runtime.binary.absolutePath)
         argv.add(entry.absolutePath)
@@ -69,7 +74,7 @@ object AppLauncher {
         return Launch(
             argv = argv,
             environment = env,
-            workingDirectory = layout.appDir.absolutePath
+            workingDirectory = codeDir.absolutePath
         )
     }
 }
