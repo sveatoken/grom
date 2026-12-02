@@ -37,30 +37,32 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1Y — the only route to a hosted program** | **done** | `superserver/AppGateway.kt` (decisions) and `superserver/net/LoopbackTransport.kt` (the wire), reached from `SuperRouter.kt` as `/v1/apps/{id}/proxy/*` and from `http/Router.kt` as the operator-only `/grom/v1/apps/{id}/proxy/*`; three separate grants (`apps.read`, `apps.call`, `apps.control`, the last never grantable to a paired device); one loopback socket per request, `Upgrade` refused `501`, Grom's own ports refused `502 PROXY_TARGET_REFUSED`, `Authorization`/`Cookie`/`X-Grom-*` stripped both ways, body and response bounded; `SuperResponse.Raw` keeps a program's own content type; `GatewayTest` (15 cases against a real loopback program) and `AppsRouterTest` (13 cases); S5-R066; D133 |
 | **1Z — releases, pointers and rollback** | **done** | `apps/ReleaseStore.kt` — `releases/<v>/` beside a `<v>.json`, `current`/`previous` pointer files, a staging rename for every write, retention that protects current + previous + proven releases and reports reclaimed bytes, and a rollback that copies `releases/<previous>/` back into `app/`; `AndroidAppManager.createRelease/releases/rollback` stop the program before the swap (gated by `AppReleaseManagerTest`); `GET /v1/apps/{id}/releases` (`apps.read`) and `POST /v1/apps/{id}/rollback` (`apps.control`, never peer-grantable) plus three loopback routes; D134, S5-R067 |
 | **1AA — a release is proven before it is relied on** | **done** | `apps/HealthGate.kt` — a pure decision with the four outcomes of §G.4: `PASSED` on two consecutive successes within the grace, `FAILED` when the process exits while the gate is open, `TIMED_OUT` when the grace ends with no answer (the never-up case) and `UNSTABLE` when it answered but never twice in a row (the flake case); `HealthGateRunner` drives it from a probe with an injected clock and sleep, so the loop is tested without a socket; `apps/AppProbe.kt` is the single loopback GET that the gate and the watchdog share; `AndroidAppManager.prove()` measures a running program and records the verdict in `status()`, and `createRelease(requireGate = true)` stores a release only when the gate passed (`stored = false` plus a stable code otherwise); `GET /v1/apps/{id}/gate` (`apps.read`) and the operator's `POST /grom/v1/apps/gate`; D135, S5-R068 |
+| **1AB — a deploy proves the candidate before it replaces anything** | **done** | `apps/DeployTransaction.kt` (`AppDeploy`) owns the order of §G.4's steps over thirteen injected effects, so no socket, process or file lives in the decision; `ReleaseStore` grew `promote` (rename only), `publish` (`proven`, then `previous`, then `current` last), `install` (materialise a release into `app/`) and `restorePrevious`/`discardPrevious` (the one-generation undo, which is what lets a **first** deploy roll back), with `commit` = `promote` + `publish`; `AppLauncher.build` takes a `codeDir`, so the candidate is launched from `releases/<version>.staging/` on a temporary port that is never remembered in `ports`; `AndroidAppManager.deploy()` runs the candidate gate, the swap and the stable gate without holding the manager's lock, records the stable verdict for `status()`/`GET …/gate`, and rolls the parked code back when the stable start, the stable gate or the pointer write fails; `POST /grom/v1/apps/deploy` is operator-only and there is no data-plane deploy route; D136, S5-R069 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
-| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the ten `/grom/v1/apps/*` routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. Still missing: dependency installation, the deploy transaction (T-11), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
+| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the twelve `/grom/v1/apps/*` control routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB. Still missing: dependency installation, the sources that produce a candidate (T-12/T-13), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
 | **4 — multi-device** | blocked by 3 | `cluster/` — identity/pairing delivered as 1F and the hub as 1G; placement, discovery and a phone-side roster remain |
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.33.0` (versionCode 35), which carries **1AA** (T-04). The
-fifteen gates in `tools/run-gates`
-are the baseline; every phase below adds tests, not gates that replace them.
+Current version: `0.34.0` (versionCode 36), which carries **1AB** (T-11) on top
+of **1AA** (T-04). The fifteen gates in `tools/run-gates` are the baseline; every
+phase below adds tests, not gates that replace them.
 
-**Phase 1AA (T-04) is released as `v0.33.0`.** It is described in §13. "Done" on
-that row means the code and its JVM tests are in the tagged tree and the release
-workflow built and published both APKs — not that anything was measured on a
-physical phone (B2).
+**Phases 1AA (T-04) and 1AB (T-11) are released as `v0.33.0` and `v0.34.0`.**
+They are described in §13 and §14. "Done" on a row means the code and its JVM
+tests are in the tagged tree and the release workflow built and published both
+APKs — not that anything was measured on a physical phone (B2).
 
-**The next concrete action** is **T-11 (the deploy transaction)**, because T-04
-(`apps/HealthGate.kt`) landed as phase 1AA: the gate that decides `proven` now
-exists, and `ReleaseStore` already accepts a `proven` verdict, so what is missing
-is the transaction that installs a candidate and calls both. T-11 also needs
-T-12/T-13, the local and HTTPS sources that produce a candidate at all. T-16/T-17
-and T-03 landed as 1Y and 1Z, so their gap is closed; T-05, T-06 and T-07 still
-have no file, and §4 records what that means for closing 1B. §9–§13 below record
-exactly what landed, what is deliberately still open, and why.
+**The next concrete action** is **T-12/T-13, the sources that produce a
+candidate**, because T-11 now consumes one: a deploy reads
+`releases/<version>.staging/` and refuses with `DEPLOY_STAGING_MISSING` when
+nothing put it there. Until T-12 (a local directory or ZIP through the system
+picker) or T-13 (an HTTPS archive) exists, the transaction is reachable only by an
+operator or a test that stages the tree by hand. T-16/T-17, T-03 and T-11 landed
+as 1Y, 1Z and 1AB; T-05, T-06 and T-07 still have no file, and §4 records what
+that means for closing 1B. §9–§14 below record exactly what landed, what is
+deliberately still open, and why.
 
 ---
 
@@ -114,8 +116,11 @@ Edges that are easy to forget:
   a fork of `ServerRuntime`.
 - **T-16 (gateway) blocks every "expose this app" story.** Without it the only way
   to reach an app is to bind a LAN port, which is exactly what the plan forbids.
-- **T-07 (scopes) blocks T-11 (deploy)** for the `apps.deploy` check, and blocks
-  T-28 (pairing) because a pairing without scopes is the thing scopes fix.
+- **T-07 (scopes) no longer blocks T-11 (deploy).** T-11 landed as an
+  operator-only loopback route (`POST /grom/v1/apps/deploy`): there is no
+  `apps.deploy` scope and no data-plane deploy route, so nothing in the tree
+  checks a scope for it. T-07 still blocks T-28 (pairing), because a pairing
+  without scopes is the thing scopes fix.
 - **T-27 (identity) blocks T-28, T-29, T-30, T-31.** Nothing multi-device exists
   before there is a node identity.
 - **T-33 (discovery) is a hint** and may ship after everything else in Phase 4; it
@@ -206,7 +211,7 @@ proven against a real SSH implementation on the JVM, not on device hardware.
 ### Phase 1B — core hardening — **code-complete (runtime half), not closed**
 
 Phase 1B is **not** the next phase: §1 row 1B records it as `done (runtime half)`,
-and the next concrete action named in §1 is T-11. This section used to say
+and the next concrete action named in §1 is T-12/T-13 (T-11 landed as 1AB). This section used to say
 `next` while the table below named test classes that do not exist in the tree, so
 a reader could believe eight gates were green when four of them were only planned.
 The table below is the state that is real on this tree after 1Z, and it names a file only
@@ -254,7 +259,7 @@ needs first. Deliverables: T-10 … T-20, T-38.
 | secrets | `AppSecretsTest` (`apps/AppRegistry.kt`) | sealed at rest; absent from status and logs |
 | backup | `AppBackupTest` | checksummed manifest; all-or-nothing restore |
 | device checklist | §V.5 of the master plan | **cannot be signed without hardware** |
-| deploy transaction | **not built** — `DeployIntegrationTest` does not exist (T-11); the store it needs, `apps/ReleaseStore.kt`, landed as T-03 | — |
+| deploy transaction | **built as phase 1AB** — `apps/DeployTransaction.kt`, gated by `DeployTransactionTest` and `AppDeployManagerTest`; the T-20 fixture exists as `engine/src/test/.../fixtures/FixtureApp.kt` | `DeployTransactionTest`, `AppDeployManagerTest` |
 | local + HTTPS sources | **not built** — `apps/source/LocalSource.kt` and `apps/source/HttpSource.kt` do not exist (T-12, T-13) | — |
 | Node runtime adapter | **not built** — `apps/runtime/NodeRuntime.kt` does not exist (T-14); the launch contract is `apps/AppLauncher.kt` | — |
 | static host | **not built** — `apps/StaticHost.kt` does not exist (T-15) | — |
@@ -346,7 +351,7 @@ T-07 scopes | Phase 1A | `ScopeTest`, static invariant
 T-08 status fields | T-01 | `StatusDocumentTest`
 T-09 static invariant | T-06, T-07 | `tools/test-policy` (#25), seeded failure
 T-10 app supervisor | T-04, T-05 | `AppSupervisorTest`
-T-11 application manager | T-03, T-10 | `DeployIntegrationTest`
+T-11 deploy transaction | T-03, T-04, T-10 | `DeployTransactionTest`, `AppDeployManagerTest`
 T-12 local source | T-11 | `LocalSourceTest`
 T-13 HTTPS source | T-11 | `HttpSourceTest`
 T-14 Node runtime | T-05, T-06 | `NodeRuntimeTest`
@@ -1035,7 +1040,7 @@ Tasks closed, each mapped to the class that actually exists:
 | T-04 — deploy health gate | `apps/HealthGate.kt` + `HealthGateRunner` + `apps/AppProbe.kt`, gated by `HealthGateTest`, `HealthGateRunnerTest`, `AppProbeTest` and `AppHealthGateManagerTest`; §13 |
 | T-08 — status fields | the `apps` block from `AndroidAppManager.status()`, gated by `SuperStatusDocumentTest` and `AppsModelTest` |
 | T-10 — supervisor | `apps/AppSupervisor.kt`, gated by `AppSupervisorTest` |
-| T-11 — manager (runtime half) | `apps/AndroidAppManager.kt`; install exists, the **deploy transaction** does not |
+| T-11 — the deploy transaction | `apps/DeployTransaction.kt` + `AndroidAppManager.deploy()`; see §14 |
 | T-26 — runtime capability in status | `runtimePresent` in the status block |
 | T-05 — child process | **not closed**: `proc/ChildProcess.kt` does not exist; `agent/NodeAgentProcess.kt` and `AndroidAppManager` each keep their own spawn/pump code |
 
@@ -1049,7 +1054,7 @@ Tasks closed, each mapped to the class that actually exists:
 | T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
-Gate: `tools/test-policy` **142/142** (this phase added #111–#115), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** (this phase added #111–#115), `docs/APPS.md`.
 
 ---
 
@@ -1083,7 +1088,7 @@ Still open, and why:
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
-Gate: `tools/test-policy` **142/142** (this phase added #116–#120), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** (this phase added #116–#120), `docs/APPS.md`.
 
 ---
 
@@ -1124,10 +1129,10 @@ the server, with `Connection: close`, `Cache-Control: no-store`,
 
 **Still open after 1Y:** a *name* in front of the gateway (which program on which
 hostname for which client) — the tunnel or a relay remains how the world reaches
-the data plane; and the deploy transaction (T-11), which now has a store to finish
+the data plane; and the deploy transaction (T-11), which landed as phase 1AB (§14)
 in, now has a gate (T-04, §13), and still has no source (T-12/T-13).
 
-Gate: `tools/test-policy` **142/142** (1Y added #127–#132), `GatewayTest` (15
+Gate: `tools/test-policy` **148/148** (1Y added #127–#132), `GatewayTest` (15
 cases against a real loopback program), `AppsRouterTest` (13 cases), `docs/APPS.md`
 §5.4a, `docs/specs/S5-super-server.md` S5-R066.
 
@@ -1186,8 +1191,8 @@ pointers are flipped, and the program is started again. No network, no compiler.
 A start that fails after the swap is reported **beside** the rollback, not folded
 into it: the version did change, and hiding that would hide which one is on disk.
 
-Gate: `tools/test-policy` **142/142** (1Z added #133–#136), `ReleaseStoreTest`
-(23 cases on the JVM), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
+Gate: `tools/test-policy` **148/148** (1Z added #133–#136), `ReleaseStoreTest`
+(34 cases on the JVM, 23 when 1Z landed), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
 (13 cases), `RouterTest` (`AppsRoutesTest` adds the three control-plane routes),
 `docs/APPS.md` §5.4a, `docs/specs/S5-super-server.md` S5-R067.
 
@@ -1241,12 +1246,11 @@ changes. The streak, not the running total, is what passes the gate.
   so a 30-second gate cannot stall the server it is supervising. Policy #141
   pins the order.
 
-**Still open after 1AA:** the deploy transaction (T-11) that installs a
-*candidate* and runs the same gate on a temporary port before the cutover — the
-gate is built, the source that produces a candidate (T-12/T-13) is not; a UI
+**Still open after 1AA:** the deploy transaction that installs a *candidate* —
+landed as **1AB** (§14); the sources that produce a candidate (T-12/T-13); a UI
 action for `prove`/`requireGate`; and any measurement on a physical phone.
 
-Gate: `tools/test-policy` **142/142** (1AA added #137–#142), `HealthGateTest`
+Gate: `tools/test-policy` **148/148** (1AA added #137–#142), `HealthGateTest`
 (15 cases), `HealthGateRunnerTest` (6 cases), `AppProbeTest` (6 cases against a
 real loopback `ServerSocket`), `AppHealthGateManagerTest` (7 cases, three of them
 exercising a real spawn, and one of those answering it on the port the manager
@@ -1254,3 +1258,68 @@ allocated),
 `AppsRouterTest` (`/gate` as a read, no POST), `RouterTest`/`AppsRoutesTest`
 (the operator route), `docs/APPS.md` §5.4b, `docs/specs/S5-super-server.md`
 S5-R068.
+
+---
+
+## 14. The deploy transaction (D136, T-11)
+
+**Landed and released as `v0.34.0`.** Phase 1AB. Before it, a release could be
+recorded and rolled back, and a running program could be gated (1AA), but there
+was no way to install *new* code through Grom at all: the operator copied files
+into `app/` and every safety property the plan describes — stage the candidate,
+prove it away from the live port, swap it in, roll back if the swap is worse —
+was absent.
+
+**What landed:**
+
+| file | what it is |
+|---|---|
+| `apps/DeployTransaction.kt` | `AppDeploy`: the ten steps of §G.4 in order, over thirteen injected effects; four report fields that keep a rollback from being read as a success (`deployed`, `step`, `rolledBack`, `restoreCode`) |
+| `apps/ReleaseStore.kt` → `promote` | rename `staging/` → `releases/<version>/`, metadata `proven = false`, **no pointer** |
+| `apps/ReleaseStore.kt` → `publish` | metadata `proven = true`, then `previous`, then `current` **last**, then retention; a failed `current` write puts `previous` back |
+| `apps/ReleaseStore.kt` → `install` / `restorePrevious` / `discardPrevious` | materialise a release into `app/`, park the replaced code at `app.old`, put it back, delete it |
+| `apps/AppLauncher.kt` | `build(..., codeDir)` — the candidate is read from the staging tree, not from `app/` |
+| `apps/AndroidAppManager.kt` → `deploy()` | the effects: a temporary port that is not the stable one, a candidate not registered in `running`, two `measure()` calls, the swap, the undo, the recorded stable verdict |
+| `http/Router.kt`, `ServerRuntime.kt` | `POST /grom/v1/apps/deploy` (operator only), audited `apps.deploy` / `apps.deploy.failed` / `apps.deploy.rolled_back`, called outside `lock` |
+| `http/Router.kt` → `appDeploy` default | a control plane with no manager answers `APPS_NOT_AVAILABLE` |
+
+**The order, and what each failure leaves behind**, is the whole content of the
+phase. It is §G.4 with two additions that the tree forced: `INSTALL` (the
+launcher runs `app/`, so the promoted release has to be materialised before the
+stable start) and `app.old` (a first deploy has no `current` release to restore,
+so the replaced code is parked for the length of one deploy).
+
+| failure | live program | `app/` | pointers | staging |
+|---|---|---|---|---|
+| preflight | untouched | untouched | untouched | kept |
+| candidate gate | untouched, still running | untouched | untouched | deleted |
+| promote | restarted from unchanged code | untouched | untouched | renamed, then kept as the release |
+| install | restarted | restored by the swap | untouched | release kept |
+| stable start | parked code restarted | parked code back | untouched | release kept, unproven |
+| stable gate | parked code restarted | parked code back | untouched | release kept, unproven |
+| publish | parked code restarted | parked code back | `previous` restored | release kept, unproven |
+
+**What is testable without a phone:** the step order and every branch above
+(`DeployTransactionTest`, 14 cases, with a recorder); the store primitives
+(`ReleaseStoreTest`, 11 new cases — 23 when 1Z landed); and the real thing — a candidate launched
+from a staging tree through the manager's own `ProcessBuilder` path, answering a
+real probe on a temporary port, then on the stable port, and a rollback that puts
+the old code back (`AppDeployManagerTest`, 8 cases: four refusals that spawn nothing, two
+happy-path deploys and the stable-gate rollback that spawn `fixtures/FixtureApp.kt`,
+and one timeout case that spawns a child which never listens).
+
+**What is not testable here:** anything Android-specific. The candidate is a
+child JVM on the test host; on a phone it is `libnode.so` under bionic, and
+`androidTest` is still empty. Nothing in this phase has been measured on a
+physical device.
+
+**What it still cannot do:** there is no source that produces
+`releases/<version>.staging/` (T-12/T-13), no dependency installation, no Binder
+method or UI for a deploy (API 14), and no data-plane route at all.
+
+Gate: `tools/test-policy` **148/148** (1AB added #143–#148), `DeployTransactionTest`
+(14), `ReleaseStoreTest` (34), `AppDeployManagerTest` (8), `DeployIntegrationTest`
+is not a separate file — the end-to-end proof is `AppDeployManagerTest`, which
+spawns a real program; `docs/APPS.md` §5.4c, `docs/specs/S5-super-server.md`
+S5-R069.
+

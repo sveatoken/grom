@@ -3008,7 +3008,7 @@ method, so API 14), signing a release, encrypting a release at rest, and any
 per-program hostname. None of them is required for a rollback to be a file
 operation, and each is a bigger decision than this one.
 
-*Enforced by:* `ReleaseStoreTest` (23 cases — create, commit, the two pointers,
+*Enforced by:* `ReleaseStoreTest` (23 cases when T-03 landed, 34 today — create, commit, the two pointers,
 the staging rename, retention and its byte count, unproven protection, both
 rollback directions, a broken pointer, a symlink, the version grammar),
 `AppReleaseManagerTest` (5 cases — the manager's create/list/rollback wiring,
@@ -3088,3 +3088,77 @@ the inversion from coming back.
 sources (T-12/T-13), a Binder method and UI action for the gate (API 14), a
 per-program liveness/health scheduler change (the existing watchdog is unchanged),
 and any measurement on a physical phone.
+
+## D136 — A deploy is a transaction that proves the candidate before it replaces anything
+
+T-11 asked for the staged cutover of §G.4: install a candidate, gate it, swap it
+in, gate it again, roll back if the second gate fails. Two things made it more
+than a copy: a program has **one** stable port and **one** `app/` directory, and
+the first deploy of a program has no recorded release to go back to.
+
+**1. The transaction is a pure decision.** `apps/DeployTransaction.kt`
+(`AppDeploy`) owns the order of the steps and every rule about what a refusal at
+each step means. It opens no socket, starts no process and touches no file: the
+manager passes thirteen effect lambdas. `DeployTransactionTest` therefore asserts
+the property the plan calls out — *the pointer is written last, so a crash before
+it leaves the old release current* — as an assertion on a recorder, and policy
+#143 pins that the file stays free of `java.io`, `java.net`, `Socket` and
+Android imports.
+
+**2. Promotion and publication had to be separated.** `ReleaseStore.commit`
+promoted a staged tree and moved both pointers in one call. A staged deploy needs
+the rename (step 5) without the pointer move (step 8), because between them the
+release has to answer on the stable port. So the store now exposes `promote`
+(rename + metadata, no pointer), `publish` (metadata `proven`, then `previous`,
+then `current` last, then retention), `install` (materialise a stored release
+into `app/`) and `restorePrevious`/`discardPrevious` for the one-generation undo.
+`commit` is `promote` + `publish`, so the operator-driven release path is
+unchanged; policy #144 pins that neither `promote` nor `install` can write a
+pointer.
+
+**3. The undo works even on a first deploy.** §G.4 step 7 says "restart the
+release `current` still names", which assumes a recorded release. The first
+deploy has none, so `install(keepPrevious = true)` parks the replaced `app/` at
+`app.old` and `restorePrevious` puts it back through the same swap `rollback`
+uses. A failed deploy therefore ends with the program running the code it ran
+before, whatever the store knows about it.
+
+**4. The candidate runs from the staging tree, on a port that is not the stable
+one.** `AppLauncher.build` gained a `codeDir` parameter (default `app/`), so the
+candidate is read from `releases/<version>.staging/` while the code it will
+replace stays untouched. Its port comes from `AppPorts` and is excluded from the
+stable one, and it is **not** remembered in `ports`: a temporary port is not this
+program's port, and §G.7 promises the stable port does not change across deploys.
+The candidate is also not registered in `running`, so `status()`, the supervisor
+and the gateway cannot see a program that is not live.
+
+**5. A failed candidate costs nothing but its staging tree.** The gate runs before
+`stopProgram` and before the rename; a failed candidate deletes its staging tree
+and leaves the live program, the code and the pointers exactly as they were. That
+is §G.4 step 3, and policy #145 pins the order.
+
+**6. A release that failed its stable gate is kept, unproven.** It is not
+deleted: retention never prunes an unproven release, the release list shows
+`proven = false`, and the audit has `apps.deploy.failed`. Deleting it would erase
+the evidence that this version was tried; keeping it means the version name
+cannot be reused until someone removes it, which is the honest trade.
+
+**7. It is operator-only, and it is not on the data plane.**
+`POST /grom/v1/apps/deploy` is a loopback route, like the gate. `apps.control`
+is already never grantable to a paired device, but a deploy is stronger than a
+rollback — it takes a new candidate — so no data-plane route exists at all; policy
+#146 pins both the route and the fact that `ServerRuntime` takes the manager out
+of its lock before calling it (a deploy can spend two grace windows probing).
+
+**8. What it still cannot do.** There is no source that produces a candidate:
+T-12 (a local directory or ZIP through the system picker) and T-13 (an HTTPS
+archive) are not built, so a deploy is refused with `DEPLOY_STAGING_MISSING`
+unless something has put `releases/<version>.staging/` there. There is also no
+Binder method or UI action (API 14), and nothing has been measured on a physical
+phone.
+
+*Deliberately not done:* the candidate sources (T-12/T-13), a data-plane deploy
+route, staged deployment of *dependencies* (`node_modules`), a UI for the
+transaction, and a hook that makes a scheduled watch repair the health of the
+live release rather than report it.
+

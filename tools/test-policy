@@ -762,7 +762,7 @@ check "a hosted program runs on the packaged runtime, not on an exec of app stor
 #      again by the layout, the entry cannot leave the program's directory, and
 #      the working directory is that program's own directory.
 check "a hosted program owns its directories, its environment and its entry" \
-  bash -c "grep -q 'val RESERVED_ENV' $MAIN/apps/AppSpec.kt && grep -q 'if (name in AppSpec.RESERVED_ENV)' $MAIN/apps/AppSpec.kt && grep -q 'if (name.startsWith(ENV_PREFIX)) continue' $MAIN/apps/AppLayout.kt && grep -q 'segments.any { it.isEmpty() || it == \".\" || it == \"..\" }' $MAIN/apps/AppSpec.kt && grep -q 'workingDirectory = layout.appDir.absolutePath' $MAIN/apps/AppLauncher.kt && grep -q 'builder.environment().clear()' $MAIN/apps/AndroidAppManager.kt && grep -q 'class AppLayout(val root: File, val id: String)' $MAIN/apps/AppLayout.kt"
+  bash -c "grep -q 'val RESERVED_ENV' $MAIN/apps/AppSpec.kt && grep -q 'if (name in AppSpec.RESERVED_ENV)' $MAIN/apps/AppSpec.kt && grep -q 'if (name.startsWith(ENV_PREFIX)) continue' $MAIN/apps/AppLayout.kt && grep -q 'segments.any { it.isEmpty() || it == \".\" || it == \"..\" }' $MAIN/apps/AppSpec.kt && grep -q 'codeDir: File = layout.appDir' $MAIN/apps/AppLauncher.kt && grep -q 'workingDirectory = codeDir.absolutePath' $MAIN/apps/AppLauncher.kt && grep -q 'builder.environment().clear()' $MAIN/apps/AndroidAppManager.kt && grep -q 'class AppLayout(val root: File, val id: String)' $MAIN/apps/AppLayout.kt"
 
 # 113. A port is a decision (D126). The automatic range is disjoint from every
 #      port Grom itself binds, an explicit taken port is named rather than
@@ -916,9 +916,11 @@ check "the release store exists and rollback is a real operator-only route" \
 # 134. `previous` is written before `current`, and retention protects the
 #      current release, the previous one, and anything that never proved itself
 #      (T-03). Losing `previous` costs the rollback; the wrong order costs the
-#      release that was running when the process died.
+#      release that was running when the process died. Since T-11 split promotion
+#      from publication, the ordering lives in `publish`: a release that was
+#      promoted but never published must not be able to move a pointer.
 check "a release pointer is written last, and retention protects what it must" \
-  bash -c 'S=engine/src/main/java/app/grom/server/apps/ReleaseStore.kt && C=$(awk "/fun commit\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && P=$(printf "%s" "$C" | grep -n "writePointer(previousFile" | head -1 | cut -d: -f1) && N=$(printf "%s" "$C" | grep -n "writePointer(currentFile" | head -1 | cut -d: -f1) && test -n "$P" && test -n "$N" && test "$P" -lt "$N" && W=$(awk "/private fun switchTo\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && PW=$(printf "%s" "$W" | grep -n "writePointer(previousFile" | head -1 | cut -d: -f1) && NW=$(printf "%s" "$W" | grep -n "writePointer(currentFile" | head -1 | cut -d: -f1) && test -n "$PW" && test -n "$NW" && test "$PW" -lt "$NW" && T=$(awk "/fun retain\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && printf "%s" "$T" | grep -q "pointers.current" && printf "%s" "$T" | grep -q "pointers.previous" && printf "%s" "$T" | grep -q "it.proven"'
+  bash -c 'S=engine/src/main/java/app/grom/server/apps/ReleaseStore.kt && C=$(awk "/    fun publish\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && P=$(printf "%s" "$C" | grep -n "writePointer(previousFile" | head -1 | cut -d: -f1) && N=$(printf "%s" "$C" | grep -n "writePointer(currentFile" | head -1 | cut -d: -f1) && test -n "$P" && test -n "$N" && test "$P" -lt "$N" && W=$(awk "/private fun switchTo\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && PW=$(printf "%s" "$W" | grep -n "writePointer(previousFile" | head -1 | cut -d: -f1) && NW=$(printf "%s" "$W" | grep -n "writePointer(currentFile" | head -1 | cut -d: -f1) && test -n "$PW" && test -n "$NW" && test "$PW" -lt "$NW" && T=$(awk "/fun retain\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && printf "%s" "$T" | grep -q "pointers.current" && printf "%s" "$T" | grep -q "pointers.previous" && printf "%s" "$T" | grep -q "it.proven"'
 
 # 135. A version is a grammar, not a path, and the store follows no symlink
 #      (T-03). `releaseDir` builds a directory name from the string, so the
@@ -978,6 +980,47 @@ check "the directory check treats null as success, not as failure" \
   bash -c 'A=engine/src/main/java/app/grom/server/apps/AndroidAppManager.kt && ! grep -q "layout.ensure() ?:" "$A" && grep -q "if (layout.ensure() != null)" "$A" && grep -q "assertNull(layout.ensure())" engine/src/test/java/app/grom/server/apps/AppLayoutTest.kt'
 
 
+
+# 143. The deploy transaction is a decision, not a script (T-11). Every process,
+#      socket and file it needs is an effect the manager supplies, so the order
+#      of the steps is asserted on the JVM instead of on a phone (D30).
+check "the deploy transaction is a pure decision over injected effects" \
+  bash -c 'P=engine/src/main/java/app/grom/server/apps/DeployTransaction.kt && test -f "$P" && grep -q "object AppDeploy" "$P" && grep -q "enum class Step" "$P" && grep -q "class Effects" "$P" && grep -q "fun run(version: String, previous: String?, effects: Effects)" "$P" && ! grep -qE "import java\.(io|net)|import android\.|Socket" "$P"'
+
+# 144. Promotion and publication are two steps, and only publication moves a
+#      pointer (T-11). If `promote` could write `current`, a release that had
+#      answered only on a temporary port would be live before it ever answered on
+#      the port a caller dials — the exact failure the staged deploy prevents.
+check "a promoted release is not current, and a pointer is written last" \
+  bash -c 'S=engine/src/main/java/app/grom/server/apps/ReleaseStore.kt && PR=$(awk "/    fun promote\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && test -n "$PR" && ! printf "%s" "$PR" | grep -q "writePointer" && IN=$(awk "/    fun install\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && test -n "$IN" && ! printf "%s" "$IN" | grep -q "writePointer" && PU=$(awk "/    fun publish\(/{f=1} f{print} f&&/^    }$/{exit}" "$S") && printf "%s" "$PU" | grep -q "writeMeta(layout, version, proven = true" && printf "%s" "$PU" | grep -q "writePointer(previousFile"'
+
+# 145. A candidate that fails its gate leaves the live program and the live code
+#      alone (T-11, §G.4 step 3). The gate has to run before `stopProgram` and
+#      before the rename; otherwise a failed deploy has already stopped a working
+#      program and destroyed the staging tree a retry would start from.
+check "a candidate that fails its gate never touches the live code" \
+  bash -c 'P=engine/src/main/java/app/grom/server/apps/DeployTransaction.kt && R=$(awk "/    fun run\(/{f=1} f{print} f&&/^    }$/{exit}" "$P") && G=$(printf "%s" "$R" | grep -n "if (!candidate.proven)" | head -1 | cut -d: -f1) && D=$(printf "%s" "$R" | grep -n "effects.discardCandidate()" | head -1 | cut -d: -f1) && S=$(printf "%s" "$R" | grep -n "effects.stopProgram()" | head -1 | cut -d: -f1) && O=$(printf "%s" "$R" | grep -n "effects.promote()" | head -1 | cut -d: -f1) && test -n "$G" && test -n "$D" && test -n "$S" && test -n "$O" && test "$G" -lt "$S" && test "$G" -lt "$O" && test "$D" -lt "$S"'
+
+# 146. A deploy is an operator action and never a data-plane route (T-11). It
+#      replaces the code a program runs; no paired-device scope should mean that,
+#      and the runtime must take the manager out of its lock because a deploy can
+#      spend two grace windows probing.
+check "a deploy is an operator action and never a data-plane route" \
+  bash -c 'R=engine/src/main/java/app/grom/server/http/Router.kt && grep -q "Action.APP_DEPLOY, setOf(\"POST\")" "$R" && ! grep -qE "DEPLOY_SEGMENT|/deploy" engine/src/main/java/app/grom/server/superserver/SuperRouter.kt && A=engine/src/main/java/app/grom/server/ServerRuntime.kt && F=$(awk "/override fun appDeploy/{f=1} f{print} f&&/^    }$/{exit}" "$A") && L=$(printf "%s" "$F" | grep -n "synchronized(lock)" | tail -1 | cut -d: -f1) && C=$(printf "%s" "$F" | grep -n "manager.deploy" | head -1 | cut -d: -f1) && test -n "$L" && test -n "$C" && test "$L" -lt "$C" && printf "%s" "$F" | grep -q "apps.deploy.failed" && printf "%s" "$F" | grep -q "apps.deploy.rolled_back"'
+
+# 147. The candidate is launched from the staging tree on a port that is not the
+#      stable one (T-11, §G.4 steps 1-2). Launching it from `app/` would measure
+#      the code about to be replaced, and remembering its port would break the one
+#      promise the stable port makes (§G.7).
+check "the candidate runs from the staging tree on a port that is not the stable one" \
+  bash -c 'A=engine/src/main/java/app/grom/server/apps/AndroidAppManager.kt && D=$(awk "/    fun deploy\(/{f=1} f{print} f&&/^    }$/{exit}" "$A") && test -n "$D" && printf "%s" "$D" | grep -q "spawn(spec, layout, bound.port, staging" && printf "%s" "$D" | grep -q "port != stable" && ! printf "%s" "$D" | grep -q "ports\[id\] =" && L=engine/src/main/java/app/grom/server/apps/AppLauncher.kt && grep -q "val entry = File(codeDir, spec.entry)" "$L" && grep -q "workingDirectory = codeDir.absolutePath" "$L"'
+
+# 148. A failed stable gate restores the previous code before it restarts, and
+#      claims a rollback only when both happened (T-11, §G.4 step 7). "We tried
+#      to put it back" is not "it is back", and a caller that reads the first as
+#      the second believes it is running code it is not.
+check "a failed stable gate restores the previous code before restarting it" \
+  bash -c 'P=engine/src/main/java/app/grom/server/apps/DeployTransaction.kt && B=$(awk "/    private fun rollBack\(/{f=1} f{print} f&&/^    }$/{exit}" "$P") && R=$(printf "%s" "$B" | grep -n "effects.restorePrevious()" | head -1 | cut -d: -f1) && S=$(printf "%s" "$B" | grep -n "effects.startProgram()" | head -1 | cut -d: -f1) && test -n "$R" && test -n "$S" && test "$R" -lt "$S" && printf "%s" "$B" | grep -q "rolledBack = restored == null && restarted == null"'
 
 echo
 TOTAL=$((PASS + FAIL))

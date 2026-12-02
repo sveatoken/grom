@@ -200,7 +200,7 @@ was copied. If code is ever borrowed, §R.5 applies.
 |---|---|---|
 | Foreground service owns the lifetime | `service/GromService.kt` `[SHIPPED]` | a second "agent supervisor" inside the agent |
 | Release directories + stable port | `apps/PortAllocator.kt` → built as `apps/AppPorts.kt` `[SHIPPED]`; `apps/ReleaseStore.kt` `[SHIPPED]` (T-03, D134) | version-suffixed ports or URLs |
-| Health-gated cutover | `apps/AppSupervisor.kt` (health arithmetic) `[SHIPPED]`; `apps/HealthGate.kt` (the deploy gate, T-04, D135) `[SHIPPED]`; the staged cutover transaction (T-11) `[PLANNED]` | a single probe deciding a deploy |
+| Health-gated cutover | `apps/AppSupervisor.kt` (health arithmetic) `[SHIPPED]`; `apps/HealthGate.kt` (the deploy gate, T-04, D135) `[SHIPPED]`; the staged cutover transaction, `apps/DeployTransaction.kt` + `AndroidAppManager.deploy()` (T-11, D136) `[SHIPPED]` | a single probe deciding a deploy |
 | Five releases for rollback | `apps/ReleaseStore.kt` `[SHIPPED]` — current + previous + three older proven releases, pruned oldest-first, bytes reclaimed reported | unbounded retention on a 32 GB phone |
 | Ed25519 pairing, signed requests | `cluster/NodeIdentity.kt`, `cluster/Pairing.kt` `[SHIPPED]` (D70–D75) | implicit trust on first sight |
 | Keystore-sealed secrets | `store/SecretBox.kt` `[SHIPPED]` | a plaintext fallback when the key is gone |
@@ -231,7 +231,7 @@ Each improvement is a behaviour Grom already enforces somewhere, extended.
 |---|---|---|---|
 | 1 | supervisor and workload in one process family | supervisor is the Android process; each workload is a child with a state machine, backoff, quarantine | S3-R032, `SupervisorPolicy`; per-app reuse |
 | 2 | one token, one scope | roles and per-pairing scopes; a viewer cannot deploy | §P.4, `ScopeTest`, new static invariant |
-| 3 | one probe at cutover | the gate object exists (two consecutive passes within a grace, `TIMED_OUT`/`UNSTABLE`/`FAILED` distinguished, `apps/HealthGate.kt`); the staged cutover that runs it on a temporary port and rolls back is T-11 | `HealthGateTest`, `DeployIntegrationTest` — **not written** (no deploy transaction yet) |
+| 3 | one probe at cutover | the gate object exists (two consecutive passes within a grace, `TIMED_OUT`/`UNSTABLE`/`FAILED` distinguished, `apps/HealthGate.kt`) and the staged cutover that runs it on a temporary port, swaps, gates again and rolls back is `apps/DeployTransaction.kt` (T-11) | `HealthGateTest`, `DeployTransactionTest`, `AppDeployManagerTest` (spawns a real program) |
 | 4 | pairing grants access | named scopes, explicit approval, revocation, no auto-approve | `PairingTest`, `pair.*` audit entries |
 | 5 | secrets in the process env | sealed at rest, one JSON line on stdin, never argv or env | D11, `tools/test-agent`; per-app variant §G.7 |
 | 6 | no capability model | every adapter and plugin advertises capabilities; unsupported is `501` naming it | S5-R021, S5-R022 |
@@ -324,7 +324,7 @@ repository is built on (§0.3).
 | subsystem | responsibility | today | new code | durable state | status |
 |---|---|---|---|---|---|
 | **Device identity** | stable local node id + Ed25519 identity key, nothing from hardware | `cluster/NodeIdentity.kt` `[SHIPPED]` | — | `identity.json` (public), Keystore-sealed seed | done |
-| **App manager** | install, version, deploy, roll back, uninstall | `apps/AndroidAppManager.kt` — install/uninstall/start/stop/restart/backup; `apps/ReleaseStore.kt` — releases, pointers, retention, rollback | the deploy transaction (`DeployIntegrationTest`, T-11) | `apps/<id>/` | partial |
+| **App manager** | install, version, deploy, roll back, uninstall | `apps/AndroidAppManager.kt` — install/uninstall/start/stop/restart/backup/deploy; `apps/ReleaseStore.kt` — releases, pointers, retention, rollback, promote/publish/install; `apps/DeployTransaction.kt` — the staged cutover (T-11) | the deploy **sources** (T-12/T-13) and dependency installation | `apps/<id>/` | partial |
 | **Service manager** | supervise children, restart policy, dependency order, shutdown | `apps/AppSupervisor.kt` `[SHIPPED]` | `apps/DependencyGraph.kt` | in memory + `state.json` | partial |
 | **Process supervision** | spawn, capture stdout, timeouts, kill the group | `agent/NodeAgentProcess.kt` `[SHIPPED]`, `apps/AndroidAppManager.kt` `[SHIPPED]` | generic `proc/ChildProcess.kt` | none | partial |
 | **Ports** | allocate, reserve, collide, bind loopback | fixed 47001/47002 plus automatic bands `47003..47099` (data plane), `47100..47199` (control), `47200..47299` (programs); `apps/AppPorts.kt` `[SHIPPED]` | — | remembered per program | done |
@@ -507,9 +507,15 @@ grace, deadline checked before each probe) and is driven by `HealthGateRunner`
 against `apps/AppProbe.kt`. It is wired to `AndroidAppManager.prove()` and to
 `createRelease(requireGate = true)`, so a release is recorded as `proven` only
 when the gate passed. Steps 1, 2, 4, 5, 6 and 8 are the deploy transaction
-(T-11) and are **not** built; there is no source that produces a candidate
-(T-12/T-13). The `FAILED` in step 3 means the gate's `FAILED`/`TIMED_OUT`/
-`UNSTABLE`, each with its own stable code.
+(T-11) and were built in phase 1AB as `apps/DeployTransaction.kt` with
+`ReleaseStore.promote`/`publish`/`install`; what is still missing is a source that
+produces a candidate (T-12/T-13), so a deploy is refused with
+`DEPLOY_STAGING_MISSING` until something puts `releases/<version>.staging/` there.
+The `FAILED` in step 3 means the gate's `FAILED`/`TIMED_OUT`/`UNSTABLE`, each with
+its own stable code. The transaction inserts one step the plan does not name:
+`INSTALL`, because the launcher runs `app/` and the promoted release has to be
+materialised before the stable start; it parks the replaced code at `app.old`,
+which is what lets a **first** deploy (no recorded `current`) roll back.
 
 ### G.5 Versions, rollback, retention
 
@@ -1534,16 +1540,20 @@ allocator), `apps/AppSupervisor.kt` (health arithmetic), the release layout
 `cluster/PeerRecord.kt` `PeerScope` exist; the child-process abstraction
 (`proc/ChildProcess.kt`, T-05) and the adapter registry (`adapters/`, T-06) have
 no file. T-04 (the deploy health gate, `apps/HealthGate.kt`) exists as of
-phase 1AA (D135). The roadmap's §1 names T-11 (the deploy transaction) as the
-next concrete action, with T-12/T-13 beside it.
+phase 1AA (D135) and T-11 (the deploy transaction, `apps/DeployTransaction.kt`)
+as of phase 1AB (D136); both are released (`v0.33.0`, `v0.34.0`). The roadmap's
+§1 names T-12/T-13 (the deploy sources) as the next concrete action, because the
+transaction of phase 1AB consumes a candidate that nothing in the tree produces
+yet.
 
 Gate: `tools/run-gates` **15/15**, plus `AppSpecTest`, `AppPortsTest`,
 `AppSupervisorTest`, `AppSecretsTest` and `PairingTest`, plus the
 `tools/test-policy` invariants for the adapter/import rule (R6) and the scope
 check. `AppManifestTest`, `PortAllocatorTest` and `ScopeTest` are **not written**,
 because the classes they were named after have no file under those names;
-`ReleaseStoreTest` **is** written (T-03), and the gates above are the ones that
-run.
+`ReleaseStoreTest` **is** written (T-03), and `DeployTransactionTest` (14) and
+`AppDeployManagerTest` (8, a real spawned program) are written for T-11, and the
+gates above are the ones that run.
 
 ### T.2 Phase 2 — the first server
 
@@ -1611,7 +1621,7 @@ Numbered, file-level, in dependency order. "Gate" names the check that proves it
 |---|---|---|---|
 | T-01 ✅ | manifest class, parser, validator with stable refusal codes | `apps/AppSpec.kt` (`AppSpec`, `AppSpecValidator`) | `AppSpecTest` (the refusal codes, and one accept) |
 | T-02 ✅ | port reservation and allocation in `47200..47299` (**not** `47100..47199`, which is the automatic control-port band) | `apps/AppPorts.kt` | `AppPortsTest` incl. exhaustion and collision |
-| T-03 ✅ | release layout, pointer files, retention, atomic staging rename | `apps/ReleaseStore.kt`; manager wiring in `apps/AndroidAppManager.kt` | `ReleaseStoreTest` (23 cases), `AppReleaseManagerTest` (5 cases) |
+| T-03 ✅ | release layout, pointer files, retention, atomic staging rename | `apps/ReleaseStore.kt`; manager wiring in `apps/AndroidAppManager.kt` | `ReleaseStoreTest` (34 cases), `AppReleaseManagerTest` (5 cases) |
 | T-04 ✅ | health gate: N consecutive passes within a grace, with `TIMED_OUT` (never-up), `UNSTABLE` (flake) and `FAILED` (exit) kept apart; wiring makes `proven` a measured verdict, not an operator word | `apps/HealthGate.kt` (`HealthGate`, `HealthGateRunner`, `GateOutcome`), `apps/AppProbe.kt`, `AndroidAppManager.prove()`/`createRelease(requireGate)`, `status().gate`, `GET /v1/apps/{id}/gate`, `POST /grom/v1/apps/gate`; the staged cutover is T-11 | `HealthGateTest` (15), `HealthGateRunnerTest` (6), `AppProbeTest` (6, real loopback socket), `AppHealthGateManagerTest` (7, three exercising a real spawn); `AppSupervisorTest` keeps the supervision arithmetic |
 | T-05 | child-process abstraction: env from scratch, stdin line, line ring, group kill | `proc/ChildProcess.kt`, extracted from `agent/NodeAgentProcess.kt` | `ChildProcessTest`, `tools/test-agent` still green |
 | T-06 | adapter registry, `RuntimeAdapter`, `LaunchPlan` | `adapters/AdapterRegistry.kt`, `adapters/RuntimeAdapter.kt` | `AdapterRegistryTest` (dup id, API mismatch, permission refusal) |
@@ -1624,7 +1634,7 @@ Numbered, file-level, in dependency order. "Gate" names the check that proves it
 | # | task | files | gate |
 |---|---|---|---|
 | T-10 ✅ | app supervisor: state machine, crash window, backoff, quarantine | `apps/AppSupervisor.kt` | `AppSupervisorTest` |
-| T-11 ◐ | application manager: install, uninstall; the deploy transaction is still missing (it needs T-04 and T-12/T-13) | `apps/AndroidAppManager.kt` | `AppsModelTest`; `DeployIntegrationTest` — **not written** |
+| T-11 ✅ | staged deploy: candidate on a temporary port, gate, promote, install, start on the stable port, gate again, publish last, roll back on failure — including a first deploy with no `current` release. Phase 1AB, released as `v0.34.0` | `apps/DeployTransaction.kt` (`AppDeploy`, `Step`, `Effects`, `Report`), `apps/ReleaseStore.kt` (`promote`, `publish`, `install`, `restorePrevious`, `discardPrevious`), `apps/AppLauncher.kt` (`codeDir`), `apps/AndroidAppManager.kt` (`deploy`), `POST /grom/v1/apps/deploy` | `DeployTransactionTest` (14), `DeployTransactionTest`'s recorder keeps the order, `AppDeployManagerTest` (8, spawns `fixtures/FixtureApp.kt` for the happy path and the stable-gate rollback); the sources are T-12/T-13 |
 | T-12 | deploy source: directory and ZIP through the system picker | `apps/source/LocalSource.kt` | `LocalSourceTest` |
 | T-13 | deploy source: HTTPS archive, operator URL, no redirects, size cap | `apps/source/HttpSource.kt` | `HttpSourceTest` (raw-socket fixture, as in `HttpJsonClientTest`) |
 | T-14 | Node runtime adapter promoting the current launch contract | `apps/runtime/NodeRuntime.kt` | `NodeRuntimeTest`, agent suite unchanged |
@@ -1633,7 +1643,7 @@ Numbered, file-level, in dependency order. "Gate" names the check that proves it
 | T-17 ✅ | app routes (`GET /v1/apps`, control actions, logs, `GET …/releases`, `POST …/rollback`) on the data plane and the loopback proxy on the control plane | `superserver/SuperRouter.kt`, `http/Router.kt` | `SuperServerIntegrationTest`, `GatewayTest`, `AppsRouterTest` |
 | T-18 ✅ | per-app sealed secrets (sealed at rest, never in `status` or logs; *not* delivered on stdin — the launch contract builds the environment in `apps/AppLayout.kt`) | `apps/AppRegistry.kt`, `apps/AppLayout.kt`, `store/AndroidKeystoreSecretBox.kt` | `AppSecretsTest` |
 | T-19 | operator surface: apps card (list, state, deploy, rollback, logs) | `GromActivity.kt`, `ui/Views.kt` | lint + a pure UI-state test |
-| T-20 | fixture application for tests (tiny HTTP server run by the test JVM) | `app/src/test/.../fixtures/FixtureApp.java` | used by T-11…T-17 |
+| T-20 ◐ | fixture application for tests (tiny HTTP server run by the test JVM) | `engine/src/test/java/app/grom/server/apps/fixtures/FixtureApp.kt` — a real one, used by T-11's manager test; T-12…T-17 have no fixture-consuming test yet | `AppDeployManagerTest` |
 
 ### U.3 Phase 3 — runtimes and adapters
 

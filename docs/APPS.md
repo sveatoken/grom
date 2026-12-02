@@ -247,8 +247,9 @@ taken one is **named**, never silently replaced.
 | `POST` | `/grom/v1/apps/release` | `{"id": …, "version": "1.2.3"}` — records the installed code (T-03) |
 | `POST` | `/grom/v1/apps/rollback` | `{"id": …}` — swaps `current` and `previous` (T-03) |
 | `POST` | `/grom/v1/apps/gate` | `{"id": …}` — runs the deploy health gate on a running program (T-04) |
+| `POST` | `/grom/v1/apps/deploy` | `{"id": …, "version": "1.2.3"}` — the deploy transaction for a staged candidate (T-11) |
 
-All eleven sit behind the existing bearer authentication; nothing unauthenticated
+All twelve sit behind the existing bearer authentication; nothing unauthenticated
 was added. They live on the **control plane** (loopback only), like every other
 `/grom/v1/*` route — a hosted program is administered from the phone, never from
 the network.
@@ -373,9 +374,64 @@ health endpoint open for up to the grace window.
 There is no Binder method for the gate: API 13 is unchanged, and a UI action
 would need API 14.
 
-**Not built (T-11):** the staged cutover that starts a *candidate* on a temporary
-port, gates it, swaps it in and rolls back on failure. The gate exists; the
-transaction and the sources that produce a candidate (T-12/T-13) do not.
+**Built on top of it (T-11):** the staged cutover that starts a *candidate* on a
+temporary port, gates it, swaps it in and rolls back on failure — see §5.4c. What
+does not exist is a source that produces a candidate (T-12/T-13): a deploy reads
+`releases/<version>.staging/`, and today only an operator or a test puts it there.
+
+### 5.4c The deploy transaction (D136, T-11)
+
+A deploy replaces the code a program runs, and a program has one stable port, one
+`app/` directory and one data directory. So the deploy is staged rather than
+swapped in place:
+
+| step | what happens | what is true if it fails |
+|---|---|---|
+| `PREFLIGHT` | version grammar, staging tree present, entry present in it | nothing ran; `DEPLOY_STAGING_MISSING`, `BAD_RELEASE_VERSION`, `APP_ENTRY_MISSING` |
+| `CANDIDATE_START` | the staged code is started on a **temporary** port, from `releases/<version>.staging/` | nothing ran; the staging tree is kept |
+| `CANDIDATE_GATE` | two consecutive answers within the grace (T-04) | the staging tree is deleted, the live program was never stopped, `app/` untouched |
+| `STOP_CURRENT` | the live program is stopped | — |
+| `PROMOTE` | `staging/` → `releases/<version>/` | the old program is started again from untouched `app/` |
+| `INSTALL` | the release is materialised into `app/`, the replaced code is parked at `app.old` | the swap itself puts `app/` back; the program is started again |
+| `STABLE_START` | the program is started on its **stable** port | the parked code is put back and started; `DEPLOY_START_FAILED` |
+| `STABLE_GATE` | the same gate, on the port a caller dials | the parked code is put back and started; the gate's own code (`GATE_TIMEOUT`, `GATE_UNSTABLE`, `GATE_FAILED`) |
+| `PUBLISH` | metadata `proven`, then `previous`, then `current` **last** | the installed code is rolled back; `RELEASE_POINTER_FAILED` |
+| `DONE` | the parked code is deleted | — |
+
+**Why the second gate exists.** The candidate answered on a temporary port with a
+temporary `GROM_APP_PORT`. That proves the *code* starts and serves; it does not
+prove that the program, once it is `app/` on the port callers have been using,
+comes up again. The plan asks for both, and a program that only ever listens on a
+port it was told once is exactly the kind of bug the second gate catches.
+
+**What a failed deploy leaves behind.** A failed candidate leaves nothing but its
+staging tree, deleted. A failure after `INSTALL` leaves the promoted release on
+disk with `proven = false` — retention never prunes an unproven release, and the
+release list shows it, so "we tried this version and it did not pass" is
+answerable later. The pointers never move for an unproven release.
+
+**Rollback on failure is a file operation**, not a rebuild: the code that was
+replaced is parked at `app.old` for the length of one deploy and put back through
+the same swap `rollback` uses. That is what makes a failed deploy recoverable
+even on a program's **first** deploy, where there is no `current` release to go
+back to.
+
+**Operator only.** `POST /grom/v1/apps/deploy` is on the loopback control plane.
+There is no data-plane deploy route at all: a deploy replaces code, and no
+paired-device scope should mean that (`apps.control` is already never grantable;
+a deploy is a stronger act than a rollback because it takes a new candidate).
+
+**Refusals, and the step they happen at**, are stable codes. The transaction
+answers its own four (`DEPLOY_STAGING_MISSING`, `DEPLOY_CANDIDATE_START_FAILED`,
+`DEPLOY_START_FAILED`, and `DEPLOY_OK` when the release is live and proven) and
+otherwise reports the code of the operation that refused:
+`BAD_RELEASE_VERSION`, `RELEASE_STATE_BROKEN`, `APP_ENTRY_MISSING` from
+preflight; the gate's own `GATE_TIMEOUT`/`GATE_UNSTABLE`/`GATE_FAILED`;
+`RELEASE_RENAME_FAILED` from promotion; `RELEASE_SWAP_FAILED`,
+`RELEASE_NOT_FOUND`, `INSUFFICIENT_SPACE` from the install; and
+`RELEASE_POINTER_FAILED`/`RELEASE_METADATA_FAILED` from publication.
+`restoreCode` is attached when the rollback's own restore or restart failed —
+the answer never folds that into a success.
 
 ## 5.5 Backup, restore, and the wake lock
 

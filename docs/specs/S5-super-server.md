@@ -668,3 +668,33 @@ an operator's program on its declared HTTP endpoint.
   plane (`POST /grom/v1/apps/gate`), because it can hold the program's health
   endpoint open for up to the grace window.
 - The control plane MUST NOT hold the runtime lock across a gate.
+
+### S5-R069 — a deploy is staged, gated twice, and published last (D136, T-11)
+
+Installing a release MUST be a transaction, not a file swap, because a program
+has one stable port, one `app/` directory and one data directory:
+
+- The transaction MUST run in this order: preflight, start the candidate on a
+  **temporary** port from `releases/<version>.staging/`, gate the candidate,
+  stop the live program, promote `staging/` to `releases/<version>/`, materialise
+  it into `app/`, start it on the **stable** port, gate it again, publish, and
+  only then discard the code the deploy replaced.
+- The two gates MUST be the same decision (S5-R068) and the same probe
+  (`AppProbe`); the second one MUST measure the program on the port a caller
+  will dial, not the temporary port.
+- A candidate that fails its gate MUST NOT stop the live program, MUST NOT touch
+  `app/`, MUST NOT move a pointer, and MUST have its staging tree deleted.
+- A promoted release MUST NOT become `current` until it has passed the stable
+  gate; promotion and publication MUST be separate operations, and only
+  publication may write `previous` (first) and `current` (last).
+- A failure after the swap MUST put the previous code back and restart it, and
+  the answer MUST NOT claim a rollback unless both succeeded; a restart that
+  failed is reported beside the answer.
+- A release that failed its stable gate MUST remain stored with `proven = false`
+  and MUST never be pruned by retention.
+- A deploy MUST NOT hold the runtime lock across a gate, and deploys MUST be
+  serialized against each other.
+- The deploy MUST be an operator action on the loopback control plane
+  (`POST /grom/v1/apps/deploy`) and MUST NOT be reachable on the data plane.
+- The transaction's decisions MUST live in a pure object whose process, socket
+  and file effects are injected, so its ordering is asserted on the JVM.
