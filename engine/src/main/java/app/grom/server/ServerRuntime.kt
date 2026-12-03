@@ -69,6 +69,7 @@ import app.grom.server.superserver.plugins.ai.AiStore
 import app.grom.server.superserver.net.AiHttpTransport
 import app.grom.server.ssh.SshAuth
 import app.grom.server.ssh.SshKeys
+import app.grom.server.ssh.SshProvider
 import app.grom.server.ssh.SshTarget
 import app.grom.server.ssh.SshTargetDraft
 import app.grom.server.ssh.SshTargetStore
@@ -1168,6 +1169,13 @@ class ServerRuntime(
                         "EXTRA_SERVERS_IDLE"
                     else -> null
                 },
+                // D137: the address a client should be pointed at, offered only
+                // when exactly one public tunnel is live. With several, Grom does
+                // not choose one and present it as "the" server; the UI shows the
+                // addresses on their own rows instead.
+                "publicUrl" to targets
+                    .mapNotNull { it["publicUrl"] as? String }
+                    .singleOrNull(),
                 "targets" to targets
             )
         )
@@ -1201,8 +1209,18 @@ class ServerRuntime(
     fun sshSaveTargetJson(draftJson: String): String {
         val raw = JsonParser.parseObjectOrNull(draftJson)
             ?: throw ApiException(400, "BAD_TARGET", "body must be a JSON object")
-        val auth = SshAuth.fromWire(raw["auth"] as? String)
-            ?: throw ApiException(400, "BAD_AUTH", "auth must be 'key' or 'password'")
+        // D137: a public-URL edge is the same kind of target with a different
+        // provider, not a second feature. The provider decides what is
+        // validated, so it is read before the credential is required.
+        val provider = SshProvider.fromWire(raw["provider"] as? String) ?: SshProvider.VPS
+        val auth = when {
+            // An edge is a password session with a placeholder the store
+            // supplies; asking the operator to choose an auth mode there would
+            // be a question with one right answer.
+            provider == SshProvider.PINGGY -> SshAuth.PASSWORD
+            else -> SshAuth.fromWire(raw["auth"] as? String)
+                ?: throw ApiException(400, "BAD_AUTH", "auth must be 'key' or 'password'")
+        }
         val draft = SshTargetDraft(
             id = (raw["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
             label = (raw["label"] as? String).orEmpty(),
@@ -1216,10 +1234,18 @@ class ServerRuntime(
             clearSecret = raw["clearSecret"] as? Boolean ?: false,
             remoteForwardPort = (raw["forwardPort"] as? Number)?.toInt()
                 ?: app.grom.server.ssh.SshTarget.DEFAULT_FORWARD_PORT,
-            enabled = raw["enabled"] as? Boolean ?: true
+            enabled = raw["enabled"] as? Boolean ?: true,
+            provider = provider,
+            token = raw["token"] as? String,
+            clearToken = raw["clearToken"] as? Boolean ?: false
         )
         val saved = sshStore.upsert(draft)
-        audited("ssh.target.save", "id=${saved.id} label=${saved.label}")
+        // The token is never part of this audit line nor of the reply.
+        audited(
+            "ssh.target.save",
+            "id=${saved.id} label=${saved.label} provider=${saved.provider.wireName} " +
+                "token=${saved.hasToken()}"
+        )
         return Json.encode(mapOf("ok" to true, "target" to saved.toUiJson()))
     }
 
@@ -1259,12 +1285,19 @@ class ServerRuntime(
 
     private fun sshResultJson(result: SshTunnelManager.Result): String {
         val body: Map<String, Any?> = when (result) {
-            is SshTunnelManager.Result.Connected -> mapOf(
+            is SshTunnelManager.Result.Connected -> linkedMapOf<String, Any?>(
                 "ok" to true,
                 "state" to "connected",
                 "fingerprint" to result.fingerprint,
                 "learned" to result.learned
-            )
+            ).apply {
+                // D137: the address an edge issued, when it issued one. Absent
+                // means "the edge printed none", which is not a failure of the
+                // tunnel and is never filled in with a guess.
+                result.publicUrl?.let { put("publicUrl", it) }
+                result.expiresAtMs?.let { put("expiresAtMs", it) }
+                if (result.assignedPort > 0) put("assignedPort", result.assignedPort)
+            }
             is SshTunnelManager.Result.Verified -> mapOf(
                 "ok" to true,
                 "state" to "verified",

@@ -41,6 +41,7 @@ import app.grom.server.ssh.SshTarget
 import app.grom.server.store.AndroidKeystoreSecretBox
 import app.grom.server.superserver.ApiKeyConfig
 import app.grom.server.superserver.AuthMode
+import app.grom.server.superserver.BearerKeyConfig
 import app.grom.server.superserver.ConfigExport
 import app.grom.server.superserver.LightningKind
 import app.grom.server.superserver.LightningSettings
@@ -161,6 +162,7 @@ class GromActivity : Activity() {
     private lateinit var superAuthRow: Pair<LinearLayout, TextView>
     private lateinit var superPasswordRow: Pair<LinearLayout, TextView>
     private lateinit var superKeysRow: Pair<LinearLayout, TextView>
+    private lateinit var superBearerRow: Pair<LinearLayout, TextView>
     private lateinit var superLightningRow: Pair<LinearLayout, TextView>
     private lateinit var superNpubRow: Pair<LinearLayout, TextView>
     private lateinit var superRelaysRow: Pair<LinearLayout, TextView>
@@ -2587,6 +2589,12 @@ class GromActivity : Activity() {
         superKeysRow = actionRowState(getString(R.string.access_keys), palette) { showKeysDialog() }
         body.addView(superKeysRow.first)
         body.addView(divider(palette))
+        // A bearer key is what an app that can only send one header uses (D138).
+        superBearerRow = actionRowState(getString(R.string.access_bearer_keys), palette) {
+            showBearerKeysDialog()
+        }
+        body.addView(superBearerRow.first)
+        body.addView(divider(palette))
         superCopyConfigRow = actionRowState(getString(R.string.access_copy_config), palette) {
             copyConfigToClipboard()
         }
@@ -2758,6 +2766,11 @@ class GromActivity : Activity() {
         } else {
             superConfig.keys.size.toString()
         }
+        superBearerRow.second.text = if (superConfig.bearerKeys.isEmpty()) {
+            getString(R.string.access_bearer_none)
+        } else {
+            superConfig.bearerKeys.size.toString()
+        }
         superLightningRow.second.text = if (superConfig.lightning.kind == LightningKind.NONE) {
             getString(R.string.access_lightning_none)
         } else {
@@ -2905,6 +2918,43 @@ class GromActivity : Activity() {
             .setPositiveButton(R.string.dialog_key_generate) { _, _ -> generateApiKey() }
             .setNeutralButton(R.string.dialog_key_remove) { _, _ ->
                 persistSuperConfig(superConfig.copy(keys = emptyList()))
+            }
+            .setNegativeButton(R.string.dialog_close, null)
+            .show()
+    }
+
+    /**
+     * App API keys (D138).
+     *
+     * A static bearer key exists for the client that can do nothing but send
+     * `Authorization: Bearer …`: no login exchange, no request signing. The
+     * secret is generated here, shown once, and only its digest is saved.
+     */
+    private fun showBearerKeysDialog() {
+        val summary = if (superConfig.bearerKeys.isEmpty()) {
+            getString(R.string.dialog_bearer_none)
+        } else {
+            superConfig.bearerKeys.joinToString("\n") { "${it.keyId}  ${it.label}" }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_bearer_title)
+            .setMessage(summary)
+            .setPositiveButton(R.string.dialog_bearer_create) { _, _ -> createBearerKey() }
+            .setNeutralButton(R.string.dialog_bearer_remove) { _, _ ->
+                persistSuperConfig(superConfig.copy(bearerKeys = emptyList()))
+            }
+            .setNegativeButton(R.string.dialog_close, null)
+            .show()
+    }
+
+    private fun createBearerKey() {
+        val (record, secret) = BearerKeyConfig.issue("app")
+        persistSuperConfig(superConfig.copy(bearerKeys = superConfig.bearerKeys + record))
+        AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_bearer_secret_title)
+            .setMessage(getString(R.string.dialog_bearer_secret_body, secret, record.keyId))
+            .setPositiveButton(R.string.dialog_bearer_copy) { _, _ ->
+                copyText(secret, R.string.toast_bearer_copied)
             }
             .setNegativeButton(R.string.dialog_close, null)
             .show()
@@ -4106,12 +4156,34 @@ class GromActivity : Activity() {
         )
         column.addView(
             text(
-                getString(R.string.ssh_row_detail, user, host, port),
+                // An edge has no operator login: its user name is derived from
+                // the token, so showing it would be showing a string the
+                // operator did not type and cannot change (D137).
+                if ((target["provider"] as? String) == "pinggy") {
+                    "$host:$port"
+                } else {
+                    getString(R.string.ssh_row_detail, user, host, port)
+                },
                 12f,
                 palette.muted
             )
         )
         column.addView(text(sshStateLabel(state), 11f, stateColour(state)))
+
+        // The address the edge issued for this live session (D137). It is shown
+        // on its own line in the accent colour, because it is the one thing an
+        // operator has to copy out of this screen. A tunnel that is up with no
+        // address says so instead of showing nothing.
+        val publicUrl = target["publicUrl"] as? String
+        if ((target["provider"] as? String) == "pinggy" && state == "connected") {
+            column.addView(
+                text(
+                    publicUrl ?: getString(R.string.ssh_public_url_missing),
+                    11f,
+                    if (publicUrl != null) palette.accent else palette.negative
+                )
+            )
+        }
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -4153,14 +4225,41 @@ class GromActivity : Activity() {
         val user = (target["username"] as? String) ?: ""
         val host = (target["host"] as? String) ?: ""
         val port = (target["port"] as? Number)?.toInt() ?: 22
+        val isEdge = (target["provider"] as? String) == "pinggy"
         column.addView(
             text(
-                getString(R.string.ssh_row_detail, user, host, port) +
+                (if (isEdge) "$host:$port" else getString(R.string.ssh_row_detail, user, host, port)) +
                     " \u00b7 " + sshStateLabel((target["state"] as? String) ?: "disconnected"),
                 13f,
                 palette.muted
             )
         )
+        // The live address, with the moment it stops working when the edge said
+        // one. Copying it is the whole reason this dialog exists for an edge
+        // target (D137).
+        val liveUrl = target["publicUrl"] as? String
+        if (isEdge && connected) {
+            column.addView(gap(6))
+            column.addView(
+                text(
+                    liveUrl ?: getString(R.string.ssh_public_url_missing),
+                    13f,
+                    if (liveUrl != null) palette.accent else palette.negative
+                )
+            )
+            val expiresAtMs = (target["expiresAtMs"] as? Number)?.toLong()
+            val nowMs = (target["nowMs"] as? Number)?.toLong()
+            if (liveUrl != null && expiresAtMs != null && nowMs != null) {
+                val minutes = ((expiresAtMs - nowMs) / 60_000L).coerceAtLeast(0L)
+                column.addView(
+                    text(
+                        getString(R.string.ssh_public_url_expires, "$minutes min"),
+                        10f,
+                        palette.muted
+                    )
+                )
+            }
+        }
         val pinned = target["hostKeySha256"] as? String
         if (!pinned.isNullOrBlank()) {
             column.addView(gap(6))
@@ -4198,6 +4297,12 @@ class GromActivity : Activity() {
             addAction(R.string.ssh_action_disconnect, primary = true) { disconnectTarget(id) }
         } else {
             addAction(R.string.ssh_action_connect, primary = true) { sshRun(id, null, false) }
+        }
+        // Copying the public address, offered only while there is one to copy.
+        if (isEdge && !liveUrl.isNullOrBlank()) {
+            addAction(R.string.ssh_action_copy_url, primary = false) {
+                copyText(liveUrl, R.string.ssh_url_copied)
+            }
         }
         // The check that answers "why does my address and password not work"
         // without needing the data plane (D106).
@@ -4313,6 +4418,7 @@ class GromActivity : Activity() {
         "SSH_TIMEOUT" -> getString(R.string.ssh_err_timeout)
         "SSH_HANDSHAKE_FAILED" -> getString(R.string.ssh_err_handshake)
         "SSH_FORWARD_REFUSED" -> getString(R.string.ssh_err_forward)
+        "SSH_EDGE_REFUSED" -> getString(R.string.ssh_err_edge_forward)
         "DATA_PLANE_NOT_RUNNING" -> getString(R.string.ssh_err_data_plane)
         "PASSWORD_MISSING", "KEY_MISSING" -> getString(R.string.ssh_err_credential)
         "TOO_MANY_TUNNELS" -> resources.getQuantityString(
@@ -4428,6 +4534,9 @@ class GromActivity : Activity() {
         var auth = (existing?.get("auth") as? String)?.let { wire ->
             if (wire == "password") "password" else "key"
         } ?: "key"
+        // Which kind of server this is (D137). A VPS is the operator's own sshd;
+        // an edge is a service that assigns a port and prints a public URL.
+        var provider = (existing?.get("provider") as? String) ?: "vps"
         val existingAuth = existing?.get("auth") as? String
         var generatedPrivate: String? = null
         var publicLine = existing?.get("publicKeyLine") as? String
@@ -4471,6 +4580,28 @@ class GromActivity : Activity() {
         )
         val noteText = text("", 10f, palette.muted)
 
+        // The edge's optional token. It is written like a password field: it is
+        // a secret, and it is sealed by the store before it reaches the disk.
+        val tokenInput = EditText(this).apply {
+            hint = getString(R.string.ssh_field_token)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine()
+        }
+        if (existing?.get("tokenSet") == true) tokenInput.setText("")
+
+        // What an edge is and what it will do, stated before it is saved.
+        val edgeNote = text(getString(R.string.ssh_edge_note), 10f, palette.muted)
+        val tokenNote = text(getString(R.string.ssh_token_note), 10f, palette.muted)
+
+        val providerPill = pill(
+            value = "",
+            textColor = palette.onSurface,
+            fill = palette.background,
+            rippleColor = palette.ripple,
+            stroke = palette.border,
+            onClick = {}
+        )
+
         val authPill = pill(
             value = if (auth == "key") getString(R.string.ssh_auth_key) else getString(R.string.ssh_auth_password),
             textColor = palette.onSurface,
@@ -4507,6 +4638,61 @@ class GromActivity : Activity() {
                 ""
             }
         }
+
+        /**
+         * An edge has no login to type: the user name is built from the token and
+         * the password is a placeholder the store supplies. Showing the key and
+         * password fields there would be asking for secrets the service ignores
+         * (D137).
+         */
+        fun refreshProviderUi() {
+            providerPill.text = if (provider == "pinggy") {
+                getString(R.string.ssh_provider_edge)
+            } else {
+                getString(R.string.ssh_provider_vps)
+            }
+            val edge = provider == "pinggy"
+            hostInput.hint = getString(
+                if (edge) R.string.ssh_edge_hint else R.string.ssh_field_host
+            )
+            userInput.visibility = if (edge) View.GONE else View.VISIBLE
+            authPill.visibility = if (edge) View.GONE else View.VISIBLE
+            passwordInput.visibility = if (edge) View.GONE else passwordInput.visibility
+            privateKeyInput.visibility =
+                if (edge) View.GONE else privateKeyInput.visibility
+            generatePill.visibility = if (edge) View.GONE else generatePill.visibility
+            publicText.visibility = if (edge) View.GONE else publicText.visibility
+            noteText.visibility = if (edge) View.GONE else noteText.visibility
+            forwardInput.visibility = if (edge) View.GONE else View.VISIBLE
+            tokenInput.visibility = if (edge) View.VISIBLE else View.GONE
+            edgeNote.visibility = if (edge) View.VISIBLE else View.GONE
+        }
+        providerPill.setOnClickListener {
+            val goingToEdge = provider != "pinggy"
+            provider = if (goingToEdge) "pinggy" else "vps"
+            // The port and the forward port are filled once, when the operator
+            // changes kind. A value the operator typed is never overwritten on a
+            // redraw, and a value this code filled in is replaced rather than
+            // kept (an edge port of 443 on a VPS would be a silent mistake).
+            // Numbers come from constants, never literals: a literal handed to
+            // `setText` counts as a translatable string to lint.
+            if (goingToEdge) {
+                portInput.setText(EDGE_SSH_PORT.toString())
+                forwardInput.setText(SshTarget.ASSIGNED_PORT.toString())
+            } else {
+                if (portInput.text.toString().trim() == EDGE_SSH_PORT.toString()) {
+                    portInput.setText(DEFAULT_SSH_PORT.toString())
+                }
+                if (forwardInput.text.toString().trim() == SshTarget.ASSIGNED_PORT.toString()) {
+                    forwardInput.setText(SshTarget.DEFAULT_FORWARD_PORT.toString())
+                }
+            }
+            // Auth-driven visibility is restored first, then the edge hides what
+            // it does not use; the other order left the password field hidden
+            // after switching back to a VPS.
+            refreshAuthUi()
+            refreshProviderUi()
+        }
         authPill.setOnClickListener {
             auth = if (auth == "key") "password" else "key"
             refreshAuthUi()
@@ -4531,6 +4717,7 @@ class GromActivity : Activity() {
             }, "grom-ssh-keygen").start()
         }
 
+        column.addView(providerPill)
         column.addView(labelInput)
         column.addView(hostInput)
         column.addView(portInput)
@@ -4543,7 +4730,11 @@ class GromActivity : Activity() {
         column.addView(noteText)
         column.addView(forwardInput)
         column.addView(text(getString(R.string.ssh_forward_note), 10f, palette.muted))
+        column.addView(tokenInput)
+        column.addView(tokenNote)
+        column.addView(edgeNote)
         refreshAuthUi()
+        refreshProviderUi()
 
         val scroll = ScrollView(this).apply { addView(column) }
         val dialog = AlertDialog.Builder(this)
@@ -4558,35 +4749,51 @@ class GromActivity : Activity() {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val id = existing?.get("id") as? String
+                val edge = provider == "pinggy"
                 val privateText = when {
-                    auth != "key" -> null
+                    edge || auth != "key" -> null
                     !generatedPrivate.isNullOrBlank() -> generatedPrivate
                     privateKeyInput.text.isNotBlank() -> privateKeyInput.text.toString()
                     else -> null
                 }
                 val unchangedAuth = existing != null && existingAuth == auth &&
                     existing["configured"] == true
-                if (auth == "key" && privateText == null && !unchangedAuth) {
+                // An edge needs no credential from the operator: the store
+                // supplies the placeholder password and the token is optional
+                // (D137). Asking here would be asking for nothing.
+                if (!edge && auth == "key" && privateText == null && !unchangedAuth) {
                     toast(getString(R.string.ssh_key_required))
                     return@setOnClickListener
                 }
-                if (auth == "password" && passwordInput.text.isBlank() && !unchangedAuth) {
+                if (!edge && auth == "password" &&
+                    passwordInput.text.isBlank() && !unchangedAuth
+                ) {
                     toast(getString(R.string.ssh_password_required))
                     return@setOnClickListener
                 }
                 val draft = linkedMapOf<String, Any?>(
+                    "provider" to provider,
                     "label" to labelInput.text.toString(),
                     "host" to hostInput.text.toString(),
-                    "port" to (portInput.text.toString().toIntOrNull() ?: 22),
+                    "port" to (
+                        portInput.text.toString().toIntOrNull() ?: if (edge) 443 else 22
+                        ),
                     "username" to userInput.text.toString(),
-                    "auth" to auth,
-                    "forwardPort" to (forwardInput.text.toString().toIntOrNull() ?: 47002),
+                    "auth" to if (edge) "password" else auth,
+                    "forwardPort" to (
+                        forwardInput.text.toString().toIntOrNull() ?: if (edge) 0 else 47002
+                        ),
                     "enabled" to true
                 )
                 if (id != null) draft["id"] = id
                 if (privateText != null) draft["privateKey"] = privateText
-                if (auth == "password" && passwordInput.text.isNotBlank()) {
+                if (!edge && auth == "password" && passwordInput.text.isNotBlank()) {
                     draft["password"] = passwordInput.text.toString()
+                }
+                // An empty field means "keep the stored token", exactly like the
+                // password field: the value is never echoed back to be edited.
+                if (edge && tokenInput.text.isNotBlank()) {
+                    draft["token"] = tokenInput.text.toString().trim()
                 }
                 saveTarget(draft)
                 dialog.dismiss()
@@ -5450,5 +5657,11 @@ class GromActivity : Activity() {
 
         /** The server network's Bluetooth/Wi-Fi-Direct runtime permissions (D104). */
         private const val REQUEST_MESH_PERMISSIONS = 47002
+
+        /** The SSH port an ordinary VPS target is edited with; the default, not a rule. */
+        private const val DEFAULT_SSH_PORT = 22
+
+        /** The port a public-URL edge's form starts from, as the reference uses it (D137). */
+        private const val EDGE_SSH_PORT = 443
     }
 }

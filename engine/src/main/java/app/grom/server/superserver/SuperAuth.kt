@@ -150,6 +150,17 @@ class SuperAuth(
      * Verifies a request. The body passed here must be the exact body that was
      * hashed by the client; query strings are not covered by the signature, so
      * every state-changing parameter MUST travel in the JSON body.
+     *
+     * Three credentials are accepted, in this order (D138):
+     *  1. a session token from `POST /v1/auth/login` — the operator;
+     *  2. a static bearer key — an application, limited to the scopes the
+     *     operator gave that key;
+     *  3. an Ed25519 signature — the operator's own key, or a paired device.
+     *
+     * A bearer key is not an operator credential. It lands on
+     * [Principal.Peer] with its own scope list, so every existing scope check
+     * applies to it unchanged and it cannot reach a route a paired device could
+     * not.
      */
     fun authenticate(
         method: String,
@@ -158,8 +169,27 @@ class SuperAuth(
         header: (String) -> String?
     ): Outcome {
         val bearer = Token.fromHeaders(header("authorization"), header("x-grom-token"))
-        if (config.auth != AuthMode.KEY && bearer != null && sessions.validate(bearer)) {
-            return Outcome.Authenticated("session", Principal.Operator)
+        if (bearer != null) {
+            if (config.auth != AuthMode.KEY && sessions.validate(bearer)) {
+                return Outcome.Authenticated("session", Principal.Operator)
+            }
+            // Checked only when the operator enabled key-style credentials: with
+            // password-only configuration a static key is not a mechanism.
+            if (config.auth != AuthMode.PASSWORD) {
+                val key = config.bearerKeyFor(bearer)
+                if (key != null) {
+                    val scopes = key.decodedScopes()
+                    if (scopes != null) {
+                        return Outcome.Authenticated(
+                            actor = "bearer:${key.keyId}",
+                            principal = Principal.Peer(
+                                nodeId = "key:${key.keyId}",
+                                scopes = scopes
+                            )
+                        )
+                    }
+                }
+            }
         }
 
         if (config.auth != AuthMode.PASSWORD) {

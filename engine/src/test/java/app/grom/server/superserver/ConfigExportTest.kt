@@ -135,7 +135,14 @@ class ConfigExportTest {
                         "username" to "grom"
                     )
                 ),
-                bridge = mapOf("configured" to true, "connected" to true, "active" to 1)
+                bridge = mapOf(
+                    "configured" to true,
+                    "connected" to true,
+                    "active" to 1,
+                    // D137: the public address is part of the hand-off, because
+                    // it is the address a client is meant to be pointed at.
+                    "publicUrl" to "https://abc.a.example"
+                )
             )
         )!!
         val project = (parsed["projects"] as List<*>).single() as Map<*, *>
@@ -145,6 +152,7 @@ class ConfigExportTest {
         val bridge = parsed["bridge"] as Map<*, *>
         assertEquals(true, bridge["connected"])
         assertEquals(1L, bridge["active"])
+        assertEquals("https://abc.a.example", bridge["publicUrl"])
 
         val serialised = parsed.toString()
         assertFalse("the export must not carry an SSH address", serialised.contains("203.0.113.9"))

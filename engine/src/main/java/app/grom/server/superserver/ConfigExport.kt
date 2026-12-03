@@ -45,10 +45,13 @@ object ConfigExport {
                 },
             // Measured, not configured: `connected` is true only while a tunnel
             // is actually up. The host, the user and the pin stay on the phone.
+            // The public URL does travel: it is public by construction and it is
+            // the address a client is meant to be pointed at (D137).
             "bridge" to linkedMapOf(
                 "configured" to (bridge["configured"] == true),
                 "connected" to (bridge["connected"] == true),
-                "active" to ((bridge["active"] as? Number)?.toInt() ?: 0)
+                "active" to ((bridge["active"] as? Number)?.toInt() ?: 0),
+                "publicUrl" to (bridge["publicUrl"] as? String)
             ),
             "projects" to projects.map { project ->
                 linkedMapOf(

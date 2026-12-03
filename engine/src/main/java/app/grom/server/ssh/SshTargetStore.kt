@@ -67,12 +67,26 @@ class SshTargetStore(
         save(records, chosen)
     }
 
-    /** The secret to authenticate with, decrypted for the duration of a connect. */
+    /**
+     * The secret to authenticate with, decrypted for the duration of a connect.
+     *
+     * A public-URL edge ignores the password entirely; what it needs is that
+     * *something* is offered, because the `auth` keyword in the user name makes
+     * it ask for one. The placeholder is therefore produced here and never
+     * stored — the operator is not asked to invent a password for a service
+     * that discards it (D137).
+     */
     @Synchronized
-    fun openSecret(target: SshTarget): String? = when (target.auth) {
-        SshAuth.KEY -> target.privateKeySealed?.let { secretBox.open(it) }
-        SshAuth.PASSWORD -> target.passwordSealed?.let { secretBox.open(it) }
+    fun openSecret(target: SshTarget): String? = when {
+        target.isPublicTunnel() -> SshTarget.PINGGY_PLACEHOLDER_PASSWORD
+        target.auth == SshAuth.KEY -> target.privateKeySealed?.let { secretBox.open(it) }
+        else -> target.passwordSealed?.let { secretBox.open(it) }
     }
+
+    /** The public-URL edge's access token, decrypted for the duration of a connect. */
+    @Synchronized
+    fun openToken(target: SshTarget): String? =
+        target.tokenSealed?.let { secretBox.open(it) }
 
     @Synchronized
     fun upsert(draft: SshTargetDraft): SshTarget {
@@ -85,12 +99,17 @@ class SshTargetStore(
         var passwordSealed = existing?.passwordSealed
         var privateKeySealed = existing?.privateKeySealed
         var publicKeyLine = existing?.publicKeyLine
+        var tokenSealed = existing?.tokenSealed
 
         if (draft.clearSecret) {
             passwordSealed = null
             privateKeySealed = null
             publicKeyLine = null
         }
+        // The edge token is removed only by its own flag: `clearSecret` is about
+        // the login credential, and wiping a token because the operator cleared
+        // a password they never had would be a silent data loss (D137).
+        if (draft.clearToken) tokenSealed = null
 
         when (draft.auth) {
             SshAuth.PASSWORD -> {
@@ -124,7 +143,8 @@ class SshTargetStore(
         // An explicit clear is allowed to leave the target unconfigured: the
         // operator asked for the credential to be gone, and `isConfigured`
         // reports the truth. Any other save must carry a usable secret.
-        if (!draft.clearSecret) {
+        // A public-URL edge has no such secret to require (D137).
+        if (!draft.clearSecret && draft.provider == SshProvider.VPS) {
             if (draft.auth == SshAuth.KEY && privateKeySealed.isNullOrBlank()) {
                 throw ApiException(
                     400,
@@ -141,24 +161,44 @@ class SshTargetStore(
             }
         }
 
+        // The token is sealed on the write path, so a clear-text token cannot
+        // reach the file even if a caller passes one.
+        draft.token?.trim()?.takeIf { it.isNotEmpty() }?.let { typed ->
+            tokenSealed = secretBox.seal(typed)
+        }
+
         val saved = SshTarget(
             id = id,
             label = draft.label.trim(),
             host = draft.host.trim(),
             port = draft.port,
-            username = draft.username.trim(),
+            username = if (draft.provider == SshProvider.PINGGY) {
+                // Not used: the session user name is derived from the token.
+                ""
+            } else {
+                draft.username.trim()
+            },
             auth = draft.auth,
             passwordSealed = passwordSealed,
             privateKeySealed = privateKeySealed,
             publicKeyLine = publicKeyLine,
             // A changed host must not inherit the old host's pin: that would
-            // silently trust a different machine.
+            // silently trust a different machine. A changed provider is the
+            // same class of change — the same host name now means a different
+            // service — so the pin is dropped for that too.
             hostKeySha256 = existing?.hostKeySha256?.takeIf {
                 existing.host.equals(draft.host.trim(), ignoreCase = true) &&
-                    existing.port == draft.port
+                    existing.port == draft.port &&
+                    existing.provider == draft.provider
             },
-            remoteForwardPort = draft.remoteForwardPort,
-            enabled = draft.enabled
+            remoteForwardPort = if (draft.provider == SshProvider.PINGGY) {
+                SshTarget.ASSIGNED_PORT
+            } else {
+                draft.remoteForwardPort
+            },
+            enabled = draft.enabled,
+            provider = draft.provider,
+            tokenSealed = tokenSealed
         )
 
         // One remote forward port per host (D78): two tunnels asking for the
@@ -168,7 +208,8 @@ class SshTargetStore(
             records = records,
             host = saved.host,
             remoteForwardPort = saved.remoteForwardPort,
-            id = saved.id
+            id = saved.id,
+            provider = saved.provider
         )?.let { throw ApiException(409, it.code, it.message) }
 
         records.removeAll { it.id == id }
@@ -256,7 +297,9 @@ class SshTargetStore(
         val chosen = activeId?.takeIf { id -> records.any { it.id == id } }
         val text = Json.encode(
             mapOf(
-                "version" to 2,
+                // 3 adds the provider and the sealed edge token (D137). Version 2
+                // files load unchanged: a missing provider is a VPS target.
+                "version" to 3,
                 "activeId" to chosen,
                 "targets" to records.map(::toJson)
             )
@@ -295,6 +338,10 @@ class SshTargetStore(
         "hostKeySha256" to target.hostKeySha256,
         "remoteForwardPort" to target.remoteForwardPort,
         "enabled" to target.enabled,
+        // D137: the provider and its sealed token. Only the ciphertext is
+        // written; the token never appears in clear text in this file.
+        "provider" to target.provider.wireName,
+        "tokenSealed" to target.tokenSealed,
         // Informational for the UI; liveness is always measured at connect time.
         "updatedAtMs" to clock()
     )
@@ -305,6 +352,9 @@ class SshTargetStore(
         val host = raw["host"] as? String ?: return null
         val username = raw["username"] as? String ?: return null
         val auth = SshAuth.fromWire(raw["auth"] as? String) ?: return null
+        // A file written before D137 has no provider, and every such record was
+        // a VPS target — the default is what it actually was, not a guess.
+        val provider = SshProvider.fromWire(raw["provider"] as? String) ?: SshProvider.VPS
         return SshTarget(
             id = id,
             label = label,
@@ -318,7 +368,9 @@ class SshTargetStore(
             hostKeySha256 = (raw["hostKeySha256"] as? String)?.takeIf { it.isNotBlank() },
             remoteForwardPort = (raw["remoteForwardPort"] as? Number)?.toInt()
                 ?: SshTarget.DEFAULT_FORWARD_PORT,
-            enabled = raw["enabled"] as? Boolean ?: true
+            enabled = raw["enabled"] as? Boolean ?: true,
+            provider = provider,
+            tokenSealed = (raw["tokenSealed"] as? String)?.takeIf { it.isNotBlank() }
         )
     }
 

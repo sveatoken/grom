@@ -652,10 +652,18 @@ class SuperRouter(
         )
     }
 
-    /** `password` only when a hash is stored, `key` only when key auth is live. */
+    /**
+     * `password` only when a hash is stored, `key` only when key auth is live,
+     * `bearer` only when a static key was actually issued (D138).
+     */
     private fun authMethods(): List<String> = buildList {
         if (auth.passwordEnabled()) add("password")
         if (config.auth != AuthMode.PASSWORD) add("key")
+        // Listing a mechanism that would refuse every caller is the same lie as
+        // an empty list that reads as "nothing is allowed".
+        if (config.auth != AuthMode.PASSWORD && config.enabledBearerKeys().isNotEmpty()) {
+            add("bearer")
+        }
     }
 
     private fun hasCredential(request: HttpRequest): Boolean =

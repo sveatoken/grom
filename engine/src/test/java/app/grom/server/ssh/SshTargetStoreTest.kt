@@ -297,4 +297,111 @@ class SshTargetStoreTest {
         val bad = runCatching { store.pinHostKey(saved.id, "MD5:123") }.exceptionOrNull()
         assertTrue(bad is ApiException && bad.code == "BAD_FINGERPRINT")
     }
+
+    // ------------------------------------------- public-URL edge (D137)
+
+    private fun edgeDraft(id: String? = null, token: String? = null) = SshTargetDraft(
+        id = id,
+        label = "Public URL",
+        host = "edge.example",
+        port = 443,
+        auth = SshAuth.PASSWORD,
+        remoteForwardPort = 0,
+        provider = SshProvider.PINGGY,
+        token = token
+    )
+
+    @Test
+    fun `an edge target needs no credential from the operator`() {
+        val store = store()
+        val saved = store.upsert(edgeDraft())
+        // The placeholder is produced at connect time and is never stored.
+        assertEquals(SshTarget.PINGGY_PLACEHOLDER_PASSWORD, store.openSecret(saved))
+        assertNull(saved.passwordSealed)
+        assertEquals(SshProvider.PINGGY, saved.provider)
+        assertEquals(SshTarget.ASSIGNED_PORT, saved.remoteForwardPort)
+        assertTrue(saved.isConfigured())
+    }
+
+    @Test
+    fun `the edge token is sealed and never written in clear text`() {
+        val store = store()
+        val saved = store.upsert(edgeDraft(token = "tok-abc-123"))
+        assertTrue(saved.hasToken())
+        assertEquals("tok-abc-123", store.openToken(saved))
+
+        val text = File(temp.root, SshTargetStore.FILE_NAME).readText()
+        assertFalse("the token must not be in the file", text.contains("tok-abc-123"))
+        assertTrue(text.contains("sealed:321-cba-kot"))
+
+        // The projection that reaches the UI says only whether one is stored.
+        val ui = saved.toUiJson()
+        assertEquals(true, ui["tokenSet"])
+        assertFalse(ui.toString().contains("tok-abc-123"))
+    }
+
+    @Test
+    fun `a cleared token is removed while the target survives`() {
+        val store = store()
+        val saved = store.upsert(edgeDraft(token = "tok-abc-123"))
+        val cleared = store.upsert(edgeDraft(id = saved.id).copy(clearToken = true))
+        assertFalse(cleared.hasToken())
+        assertEquals(saved.id, cleared.id)
+    }
+
+    @Test
+    fun `an edge target refuses a fixed forward port`() {
+        val store = store()
+        val failure = runCatching {
+            store.upsert(edgeDraft().copy(remoteForwardPort = 40000))
+        }.exceptionOrNull()
+        assertTrue(failure is ApiException && failure.code == "BAD_FORWARD_PORT")
+    }
+
+    @Test
+    fun `a token with a space is refused before it is stored`() {
+        val store = store()
+        val failure = runCatching { store.upsert(edgeDraft(token = "abc def")) }.exceptionOrNull()
+        assertTrue(failure is ApiException && failure.code == "BAD_TOKEN")
+    }
+
+    @Test
+    fun `two edge targets do not collide on the assigned port`() {
+        val store = store()
+        // Every edge port is 0, so the VPS conflict rule must not fire.
+        val first = store.upsert(edgeDraft().copy(label = "one"))
+        val second = store.upsert(edgeDraft().copy(label = "two"))
+        assertEquals(listOf(first.id, second.id), store.list().map { it.id })
+    }
+
+    @Test
+    fun `a file written before the provider existed loads as a vps target`() {
+        // A stored record with no provider field was a VPS target; reading it as
+        // an edge would be a claim about the past that is not true.
+        val store = store()
+        val saved = store.upsert(passwordDraft())
+        val file = File(temp.root, SshTargetStore.FILE_NAME)
+        val rewritten = file.readText()
+            .replace("\"version\":3", "\"version\":2")
+            .replace("\"provider\":\"vps\",", "")
+            .replace(",\"tokenSealed\":null", "")
+        file.writeText(rewritten)
+        assertFalse(rewritten.contains("tokenSealed"))
+        val loaded = store().find(saved.id)
+        assertNotNull(loaded)
+        assertEquals(SshProvider.VPS, loaded!!.provider)
+        assertFalse(loaded.hasToken())
+    }
+
+    @Test
+    fun `changing the provider drops the old host pin`() {
+        val store = store()
+        val vps = store.upsert(passwordDraft())
+        store.pinHostKey(vps.id, "SHA256:abc")
+        // Same host name, different service: the pin belonged to the old one.
+        val edge = store.upsert(
+            edgeDraft(id = vps.id).copy(host = "203.0.113.10", port = 22)
+        )
+        assertNull(edge.hostKeySha256)
+    }
 }

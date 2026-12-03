@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package app.grom.server.superserver
 
+import app.grom.server.cluster.PeerScope
 import app.grom.server.core.BindMode
 import app.grom.server.core.SuperBindPolicy
+import app.grom.server.core.Token
 import app.grom.server.http.HttpParser
 import app.grom.server.http.Json
 import app.grom.server.http.JsonParser
@@ -72,6 +74,105 @@ data class ApiKeyConfig(
     }
 }
 
+/**
+ * A static bearer credential for an application that cannot sign requests (D138).
+ *
+ * The two mechanisms that existed before both assume a client that can either
+ * keep a password and do a login exchange, or hold an Ed25519 key and sign a
+ * canonical string. A third-party app that accepts nothing but "Server URL" and
+ * "API Key" can do neither, so it is given one opaque string to send as
+ * `Authorization: Bearer …`.
+ *
+ * The secret is 32 random bytes (the same shape as a session token, [Token]),
+ * shown to the operator **once** at creation and never stored: only its SHA-256
+ * is kept. A fast hash is enough here and a KDF would not help — the secret is
+ * 256 bits of machine randomness, so there is no dictionary to attack, and the
+ * alternative (a KDF on every request) would make each call cost milliseconds
+ * of the phone's battery for no gain.
+ *
+ * [scopes] is the same vocabulary a paired device uses, and the same limit
+ * applies: only [PeerScope.PEER_GRANTABLE] may be granted, so a static key can
+ * never start or stop hosted programs.
+ */
+data class BearerKeyConfig(
+    val keyId: String,
+    val label: String,
+    /** Lower-case hex SHA-256 of the secret. The secret itself is not stored. */
+    val secretSha256: String,
+    val scopes: List<String> = PeerScope.wireNames(PeerScope.PEER_GRANTABLE),
+    val enabled: Boolean = true
+) {
+
+    /** The scopes this key carries, or null when the stored list is unreadable. */
+    fun decodedScopes(): Set<PeerScope>? = PeerScope.fromJson(scopes)
+
+    /**
+     * Constant-time check of a presented secret against the stored digest.
+     *
+     * Both sides are hashed first, so a caller cannot learn anything from a
+     * length difference, and the comparison itself does not short-circuit.
+     */
+    fun matches(secret: String?): Boolean {
+        if (secret.isNullOrEmpty()) return false
+        if (!isHexDigest(secretSha256)) return false
+        val digest = sha256Hex(secret)
+        return java.security.MessageDigest.isEqual(
+            digest.toByteArray(Charsets.UTF_8),
+            secretSha256.lowercase().toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    companion object {
+
+        /** 32 random bytes, Base64 URL-safe without padding: 43 characters. */
+        const val SECRET_LENGTH: Int = 43
+
+        /** A SHA-256 digest in hex is 64 characters. */
+        const val DIGEST_LENGTH: Int = 64
+
+        const val MAX_LABEL: Int = 64
+
+        private val HEX: Regex = Regex("^[0-9a-fA-F]{$DIGEST_LENGTH}$")
+
+        fun isHexDigest(value: String?): Boolean = value != null && HEX.matches(value)
+
+        fun sha256Hex(secret: String): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(secret.toByteArray(Charsets.UTF_8))
+            val out = StringBuilder(DIGEST_LENGTH)
+            for (byte in digest) {
+                val value = byte.toInt() and 0xff
+                out.append(HEX_DIGITS[value ushr 4]).append(HEX_DIGITS[value and 0x0f])
+            }
+            return out.toString()
+        }
+
+        /**
+         * Issues a key: the record to save and the secret to show exactly once.
+         *
+         * The key id is derived from the secret's digest, so two keys created in
+         * the same instant cannot collide and the id reveals nothing the digest
+         * does not already reveal.
+         */
+        fun issue(
+            label: String,
+            scopes: Set<PeerScope> = PeerScope.PEER_GRANTABLE
+        ): Pair<BearerKeyConfig, String> {
+            val secret = Token.generate()
+            val digest = sha256Hex(secret)
+            val record = BearerKeyConfig(
+                keyId = "bk_" + digest.take(16),
+                label = label.trim().take(MAX_LABEL),
+                secretSha256 = digest,
+                scopes = PeerScope.wireNames(scopes)
+            )
+            return record to secret
+        }
+
+        private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+    }
+}
+
 data class LightningSettings(
     val kind: LightningKind = LightningKind.NONE,
     val baseUrl: String = "",
@@ -101,6 +202,11 @@ data class SuperServerConfig(
     /** PBKDF2 encoded string; a hash, never the password. */
     val passwordHash: String? = null,
     val keys: List<ApiKeyConfig> = emptyList(),
+    /**
+     * Opaque bearer credentials for clients that can do nothing but send a key
+     * (D138). Only the digest is stored.
+     */
+    val bearerKeys: List<BearerKeyConfig> = emptyList(),
     val lightning: LightningSettings = LightningSettings(),
     val acknowledgePublicBind: Boolean = false,
     val sessionTtlMs: Long = 12L * 60 * 60 * 1000,
@@ -120,6 +226,20 @@ data class SuperServerConfig(
 
     fun enabledKeys(): List<ApiKeyConfig> = keys.filter { it.enabled }
 
+    fun enabledBearerKeys(): List<BearerKeyConfig> = bearerKeys.filter { it.enabled }
+
+    /** The bearer key a presented secret belongs to, or null. Constant-time per key. */
+    fun bearerKeyFor(secret: String?): BearerKeyConfig? {
+        if (secret.isNullOrEmpty()) return null
+        // Every enabled key is checked, and there is no early exit, so the work
+        // done does not reveal which key (if any) matched.
+        var found: BearerKeyConfig? = null
+        for (key in enabledBearerKeys()) {
+            if (key.matches(secret)) found = found ?: key
+        }
+        return found
+    }
+
     /**
      * True when [other] differs only in the reference fields (npub, relays,
      * remoteBridge). Such a change can be applied without stopping the listener,
@@ -136,7 +256,9 @@ data class SuperServerConfig(
     )
 
     fun hasCredential(): Boolean =
-        !passwordHash.isNullOrBlank() || enabledKeys().isNotEmpty()
+        !passwordHash.isNullOrBlank() ||
+            enabledKeys().isNotEmpty() ||
+            enabledBearerKeys().isNotEmpty()
 
     /**
      * The start-time gate. Everything that would make the listener unsafe or
@@ -188,8 +310,11 @@ data class SuperServerConfig(
             AuthMode.PASSWORD -> if (passwordHash.isNullOrBlank()) {
                 return ConfigCheck.Invalid("PASSWORD_REQUIRED", "password auth is selected but no password is set")
             }
-            AuthMode.KEY -> if (enabledKeys().isEmpty()) {
-                return ConfigCheck.Invalid("KEY_REQUIRED", "key auth is selected but no key is enabled")
+            AuthMode.KEY -> if (enabledKeys().isEmpty() && enabledBearerKeys().isEmpty()) {
+                return ConfigCheck.Invalid(
+                    "KEY_REQUIRED",
+                    "key auth is selected but no key is enabled"
+                )
             }
             AuthMode.BOTH -> if (!hasCredential()) {
                 return ConfigCheck.Invalid(
@@ -212,6 +337,45 @@ data class SuperServerConfig(
             }
             if (!seen.add(key.keyId)) {
                 return ConfigCheck.Invalid("DUPLICATE_KEY", "duplicate keyId '${key.keyId}'")
+            }
+        }
+
+        // Static bearer keys (D138). A stored digest that is not a digest is a
+        // configuration error, not a key that silently never matches; and a
+        // scope outside the grantable set is refused here rather than accepted
+        // and then ignored by the router.
+        val seenBearer = HashSet<String>()
+        for (key in bearerKeys) {
+            if (key.keyId.isBlank()) {
+                return ConfigCheck.Invalid("BAD_BEARER_KEY", "every bearer key needs a keyId")
+            }
+            if (!seenBearer.add(key.keyId)) {
+                return ConfigCheck.Invalid(
+                    "DUPLICATE_BEARER_KEY",
+                    "duplicate bearer keyId '${key.keyId}'"
+                )
+            }
+            if (!BearerKeyConfig.isHexDigest(key.secretSha256)) {
+                return ConfigCheck.Invalid(
+                    "BAD_BEARER_KEY",
+                    "bearer key '${key.keyId}' does not carry a SHA-256 digest"
+                )
+            }
+            val scopes = key.decodedScopes()
+                ?: return ConfigCheck.Invalid(
+                    "BAD_BEARER_SCOPE",
+                    "bearer key '${key.keyId}' names an unknown scope"
+                )
+            if (!PeerScope.PEER_GRANTABLE.containsAll(scopes)) {
+                val extra = (scopes - PeerScope.PEER_GRANTABLE).map { it.wireName }.sorted()
+                return ConfigCheck.Invalid(
+                    "BAD_BEARER_SCOPE",
+                    "bearer key '${key.keyId}' asks for ${extra.joinToString(", ")}, " +
+                        "which a client credential may not hold"
+                )
+            }
+            if (key.label.length > BearerKeyConfig.MAX_LABEL) {
+                return ConfigCheck.Invalid("BAD_BEARER_KEY", "bearer key label is too long")
             }
         }
 
@@ -282,6 +446,17 @@ data class SuperServerConfig(
                     "enabled" to key.enabled
                 )
             },
+            // Only the digest is written. A stored secret would make the file a
+            // credential store, and the operator can always issue a new key.
+            "bearerKeys" to bearerKeys.map { key ->
+                mapOf(
+                    "keyId" to key.keyId,
+                    "label" to key.label,
+                    "secretSha256" to key.secretSha256,
+                    "scopes" to key.scopes,
+                    "enabled" to key.enabled
+                )
+            },
             "lightning" to mapOf(
                 "kind" to lightning.kind.wireName,
                 "baseUrl" to lightning.baseUrl,
@@ -317,6 +492,7 @@ data class SuperServerConfig(
                 auth = parseEnum(root["auth"] as? String, AuthMode.entries, defaults.auth),
                 passwordHash = (root["passwordHash"] as? String)?.takeIf { it.isNotBlank() },
                 keys = parseKeys(root["keys"]),
+                bearerKeys = parseBearerKeys(root["bearerKeys"]),
                 lightning = lightning,
                 acknowledgePublicBind = root["acknowledgePublicBind"] as? Boolean
                     ?: defaults.acknowledgePublicBind,
@@ -349,6 +525,34 @@ data class SuperServerConfig(
         private fun <T : Enum<T>> parseEnum(value: String?, values: List<T>, fallback: T): T {
             if (value == null) return fallback
             return values.firstOrNull { it.name.equals(value.trim(), ignoreCase = true) } ?: fallback
+        }
+
+        /**
+         * Bearer keys are parsed as written. A malformed scope list is kept (it
+         * becomes an empty set), so `validate` reports `BAD_BEARER_SCOPE`
+         * instead of the key disappearing from the file without a word.
+         */
+        private fun parseBearerKeys(raw: Any?): List<BearerKeyConfig> {
+            val list = raw as? List<*> ?: return emptyList()
+            val keys = ArrayList<BearerKeyConfig>(list.size)
+            for (item in list) {
+                val map = item as? Map<*, *> ?: continue
+                val keyId = (map["keyId"] as? String)?.trim().orEmpty()
+                val digest = (map["secretSha256"] as? String)?.trim().orEmpty()
+                if (keyId.isEmpty() || digest.isEmpty()) continue
+                keys.add(
+                    BearerKeyConfig(
+                        keyId = keyId,
+                        label = (map["label"] as? String)?.take(BearerKeyConfig.MAX_LABEL) ?: "",
+                        secretSha256 = digest,
+                        scopes = (map["scopes"] as? List<*>)
+                            ?.mapNotNull { (it as? String)?.trim() }
+                            ?: emptyList(),
+                        enabled = map["enabled"] as? Boolean ?: true
+                    )
+                )
+            }
+            return keys
         }
 
         private fun parseKeys(raw: Any?): List<ApiKeyConfig> {

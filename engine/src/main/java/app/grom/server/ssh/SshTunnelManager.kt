@@ -66,7 +66,14 @@ class SshTunnelManager(
         val state: State,
         val sinceMs: Long,
         val lastError: String?,
-        val hostKeySha256: String?
+        val hostKeySha256: String?,
+        val provider: SshProvider = SshProvider.VPS,
+        /** The address the edge issued, or null while there is none (D137). */
+        val publicUrl: String? = null,
+        /** When that address stops working, measured from the edge's own words. */
+        val expiresAtMs: Long? = null,
+        /** The remote port the edge assigned; 0 when nothing was assigned. */
+        val assignedPort: Int = 0
     )
 
     /**
@@ -87,7 +94,20 @@ class SshTunnelManager(
     }
 
     sealed class Result {
-        data class Connected(val fingerprint: String, val learned: Boolean) : Result()
+        data class Connected(
+            val fingerprint: String,
+            val learned: Boolean,
+            /**
+             * The public address the edge issued, when this was a public-URL
+             * target and it answered with one (D137). Null is a measurement:
+             * either the target is a VPS, or the edge printed no address.
+             */
+            val publicUrl: String? = null,
+            /** When that address stops working, as the edge stated it. */
+            val expiresAtMs: Long? = null,
+            /** The port the edge assigned, or 0 when Grom asked for a fixed one. */
+            val assignedPort: Int = 0
+        ) : Result()
         data class HostKeyUnverified(val fingerprint: String) : Result()
         data class HostKeyMismatch(val pinned: String, val observed: String) : Result()
         data class Failed(
@@ -122,7 +142,13 @@ class SshTunnelManager(
         val client: SshClient,
         val session: ClientSession,
         val sinceMs: Long,
-        @Volatile var stoppedByOperator: Boolean = false
+        @Volatile var stoppedByOperator: Boolean = false,
+        /** The session channel reading a public-URL edge's banner (D137). */
+        @Volatile var banner: TunnelSession? = null,
+        /** The address the edge issued, or null when it issued none. */
+        @Volatile var publicUrl: String? = null,
+        @Volatile var expiresAtMs: Long? = null,
+        @Volatile var assignedPort: Int = 0
     )
 
     private val admission = Any()
@@ -130,6 +156,17 @@ class SshTunnelManager(
     private val connecting = ConcurrentHashMap.newKeySet<String>()
     /** One credential check at a time per target; it opens its own session. */
     private val verifying = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Public-URL targets the operator wants running (D137). A renewal replaces a
+     * session without the operator asking again, so "wanted" is a separate fact
+     * from "currently up" — an operator Stop clears it, a failed renewal does
+     * not.
+     */
+    private val wanted = ConcurrentHashMap.newKeySet<String>()
+
+    /** One renewal loop per public-URL target, keyed by target id. */
+    private val keepers = ConcurrentHashMap<String, Thread>()
 
     @Volatile
     private var failures: Map<String, Pair<String, Long>> = emptyMap()
@@ -163,10 +200,18 @@ class SshTunnelManager(
                 "port" to target.port,
                 "username" to target.username,
                 "auth" to target.auth.wireName,
+                "provider" to target.provider.wireName,
+                "tokenSet" to target.hasToken(),
                 "configured" to target.isConfigured(),
                 "forwardPort" to target.remoteForwardPort,
                 "hostKeySha256" to target.hostKeySha256,
                 "publicKeyLine" to target.publicKeyLine,
+                // The address the edge issued for the *live* session (D137).
+                // It is re-read from the projection every time, so a renewed
+                // session shows its new address and never the old one.
+                "publicUrl" to current?.publicUrl,
+                "expiresAtMs" to current?.expiresAtMs,
+                "assignedPort" to (current?.assignedPort ?: 0),
                 "state" to state(target.id).wireName,
                 "sinceMs" to (current?.sinceMs ?: failure?.second ?: 0L),
                 "lastError" to failure?.first,
@@ -179,6 +224,9 @@ class SshTunnelManager(
     /**
      * For `/v1/status`: label and measured state only. The host, the user and
      * the fingerprint stay on the device; the remote bridge does not need them.
+     *
+     * A public URL is the one address that does travel, because it is by
+     * definition public and it is the whole point of the tunnel (D137).
      */
     fun statusForServer(): Map<String, Any?> {
         val activeId = store.activeId()
@@ -189,6 +237,9 @@ class SshTunnelManager(
                 "id" to target.id,
                 "label" to target.label,
                 "state" to state(target.id).wireName,
+                "provider" to target.provider.wireName,
+                "publicUrl" to current?.publicUrl,
+                "expiresAtMs" to current?.expiresAtMs,
                 "sinceMs" to (current?.sinceMs ?: failures[target.id]?.second ?: 0L),
                 "lastError" to failures[target.id]?.first,
                 // Which VPS is the operator's current one. The id is opaque and
@@ -197,10 +248,20 @@ class SshTunnelManager(
             )
         }
         val anyConnected = tunnels.any { it["state"] == State.CONNECTED.wireName }
+        // The single address a client should use, if there is exactly one live
+        // public tunnel. With several, the caller decides — Grom does not pick
+        // one and present it as "the" server.
+        val live = tunnels.filter {
+            it["state"] == State.CONNECTED.wireName && it["publicUrl"] != null
+        }
+        val single = live.singleOrNull()
         return linkedMapOf(
             "configured" to saved.isNotEmpty(),
             "connected" to anyConnected,
             "active" to active.size,
+            "publicUrl" to single?.get("publicUrl"),
+            "publicUrlTargetId" to single?.get("id"),
+            "publicUrlCount" to live.size,
             "tunnels" to tunnels
         )
     }
@@ -306,7 +367,11 @@ class SshTunnelManager(
                 if (target.auth == SshAuth.KEY) "KEY_MISSING" else "PASSWORD_MISSING",
                 "no usable credential is stored for this target"
             )
-        val pairs = if (target.auth == SshAuth.KEY) {
+        // An edge takes its access token in the user name (D137). It is opened
+        // here, used once to build that name, and never stored in the session.
+        val token = if (target.isPublicTunnel()) store.openToken(target) else null
+        val sessionUser = target.sessionUsername(token)
+        val pairs = if (target.auth == SshAuth.KEY && !target.isPublicTunnel()) {
             SshKeys.keyPairFromPrivateText(secret)?.let { listOf(it) }
                 ?: return fail(target.id, "KEY_INVALID", "the stored private key cannot be parsed")
         } else {
@@ -321,6 +386,13 @@ class SshTunnelManager(
         // — the compiler cannot see that a Java call may unwind, and would
         // otherwise fold the assignment away as dead.
         val stage = AtomicReference(Stage.RESOLVE)
+
+        // The remote endpoint Grom asks for. For an edge that assigns a port
+        // this is 0, and the answer names the port that was assigned; that
+        // number is reported to the operator and used in the log, and it plays
+        // no part in the forwarding filter, which is given the local destination
+        // by MINA (D137).
+        val remoteHost = target.remoteBindHost()
 
         val client = SshClient.setUpDefaultClient()
         // Record what the server says it will accept, so a rejected password can
@@ -338,7 +410,8 @@ class SshTunnelManager(
         // server reach any port on the phone. This policy allows exactly one
         // destination: the local endpoint we asked to expose (D58, D111). A null
         // local endpoint matches nothing, which is what a verify without a data
-        // plane wants.
+        // plane wants. The remote half is read lazily so an assigned port can be
+        // matched after the server answers.
         client.forwardingFilter = SshForwardingPolicy(local)
         client.serverKeyVerifier = ServerKeyVerifier { _, _, key: PublicKey ->
             val fingerprint = SshKeys.fingerprint(key)
@@ -382,7 +455,7 @@ class SshTunnelManager(
                 )
             }
             stage.set(Stage.CONNECT)
-            val connect = client.connect(target.username, resolved.hostAddress, target.port)
+            val connect = client.connect(sessionUser, resolved.hostAddress, target.port)
             // The TCP connection is up before this; what can fail now is the key
             // exchange and the host-key check, which is a different diagnosis.
             stage.set(Stage.HANDSHAKE)
@@ -417,21 +490,35 @@ class SshTunnelManager(
             // The forward is therefore only requested when this target is not
             // already up, and `forwardChecked` says which happened.
             val forwardChecked = local != null && !active.containsKey(target.id)
+            var boundPort = target.remoteForwardPort
             if (local != null && !active.containsKey(target.id)) {
                 stage.set(Stage.FORWARD)
                 try {
-                    established.startRemotePortForwarding(
-                        SshdSocketAddress("127.0.0.1", target.remoteForwardPort),
+                    val bound = established.startRemotePortForwarding(
+                        SshdSocketAddress(remoteHost, target.remoteForwardPort),
                         SshdSocketAddress(local.first, local.second)
                     )
+                    // An edge answers with the port it assigned; a VPS answers
+                    // with the port it was asked for. The assignment is a
+                    // measurement, so it is recorded rather than assumed (D137).
+                    if (bound != null && bound.port > 0) boundPort = bound.port
                 } catch (refused: Throwable) {
                     runCatching { established.close(true) }
                     runCatching { client.stop() }
                     return fail(
                         id = target.id,
-                        code = "SSH_FORWARD_REFUSED",
-                        message = "the server refused the remote forward port " +
-                            "${target.remoteForwardPort} (is it already in use?)",
+                        code = if (target.isPublicTunnel()) {
+                            "SSH_EDGE_REFUSED"
+                        } else {
+                            "SSH_FORWARD_REFUSED"
+                        },
+                        message = if (target.isPublicTunnel()) {
+                            "the edge refused to open a tunnel; it may be rate " +
+                                "limiting this device or already have one running"
+                        } else {
+                            "the server refused the remote forward port " +
+                                "${target.remoteForwardPort} (is it already in use?)"
+                        },
                         stage = Stage.FORWARD
                     )
                 }
@@ -461,12 +548,51 @@ class SshTunnelManager(
                 return Result.Verified(fingerprint, learned, forwardChecked)
             }
 
-            val current = Active(target, client, established, clock())
+            // A public-URL edge hands the address over on a session channel
+            // (D137). Opening it is the last measured step of a connect: a
+            // forward that is up but has no address is reported as exactly
+            // that, and the tunnel itself is kept.
+            var banner: TunnelSession? = null
+            var publicUrl: String? = null
+            var expiresAtMs: Long? = null
+            if (target.isPublicTunnel()) {
+                val reader = TunnelSession(established, clock = clock)
+                val found = reader.openAndRead()
+                banner = reader
+                publicUrl = found.preferred
+                if (publicUrl != null) {
+                    expiresAtMs = PublicTunnelSchedule.expiresAt(clock(), found.lifetimeMs)
+                    audit(
+                        "ssh.public.url",
+                        "target=${target.id} url=$publicUrl stated=${found.lifetimeMs != null}"
+                    )
+                } else {
+                    // Not a failure of the tunnel, and never filled in with a
+                    // guess: the row says the address is unknown.
+                    audit("ssh.public.missing", "target=${target.id}")
+                    logger(
+                        "public tunnel up without an address: ${target.label} " +
+                            "(port ${boundPort} assigned); the edge printed none"
+                    )
+                }
+            }
+
+            val current = Active(
+                target = target,
+                client = client,
+                session = established,
+                sinceMs = clock(),
+                banner = banner,
+                publicUrl = publicUrl,
+                expiresAtMs = expiresAtMs,
+                assignedPort = if (target.isPublicTunnel()) boundPort else 0
+            )
             active[target.id] = current
             failures = failures - target.id
             established.addSessionListener(object : SessionListener {
                 override fun sessionClosed(closed: Session) {
                     val gone = active.remove(target.id) ?: return
+                    runCatching { gone.banner?.close() }
                     runCatching { gone.client.stop() }
                     if (!gone.stoppedByOperator) {
                         failures = failures + (target.id to ("SSH_SESSION_CLOSED" to clock()))
@@ -476,11 +602,19 @@ class SshTunnelManager(
             })
             audit(
                 "ssh.connect",
-                "target=${target.id} host=${target.host}:${target.port} " +
-                    "forward=127.0.0.1:${target.remoteForwardPort}"
+                "target=${target.id} provider=${target.provider.wireName} " +
+                    "host=${target.host}:${target.port} " +
+                    "forward=${target.remoteBindHost()}:$boundPort"
             )
-            logger("ssh tunnel up: ${target.label} -> 127.0.0.1:${target.remoteForwardPort}")
-            return Result.Connected(fingerprint, learned)
+            logger(
+                "ssh tunnel up: ${target.label} -> " +
+                    "${target.remoteBindHost()}:$boundPort"
+            )
+            if (target.isPublicTunnel()) {
+                wanted.add(target.id)
+                startKeeper(target.id)
+            }
+            return Result.Connected(fingerprint, learned, publicUrl, expiresAtMs, current.assignedPort)
         } catch (failure: Throwable) {
             runCatching { session?.close(true) }
             runCatching { client.stop() }
@@ -513,8 +647,13 @@ class SshTunnelManager(
     }
 
     fun disconnect(id: String) {
+        // An operator Stop is the end of the intent, not a pause: the keeper
+        // stops renewing and the address is gone for good (D137).
+        wanted.remove(id)
+        stopKeeper(id)
         val current = active.remove(id) ?: return
         current.stoppedByOperator = true
+        runCatching { current.banner?.close() }
         runCatching { current.session.close(true) }
         runCatching { current.client.stop() }
         failures = failures - id
@@ -524,9 +663,139 @@ class SshTunnelManager(
 
     /** Stops every tunnel; used when the server stops or the app exits. */
     fun stopAll() {
+        // Every intent is dropped first, so a renewal in flight cannot bring a
+        // tunnel back after the server was asked to stop.
+        wanted.clear()
+        for (id in keepers.keys.toList()) {
+            stopKeeper(id)
+        }
         for (id in active.keys.toList()) {
             disconnect(id)
         }
+    }
+
+    // ------------------------------------------------- public URL renewal (D137)
+
+    /**
+     * The renewal loop for one public-URL target.
+     *
+     * It does one thing: wait until the schedule says the session is near its
+     * end, then replace it. The decision is [PublicTunnelSchedule], which is
+     * pure and tested; this is only the waiting.
+     *
+     * A failed renewal does not clear the intent — the operator asked for a
+     * public address, and a dropout is not a request to stop. It backs off and
+     * tries again, and every attempt is audited so the screen can explain a
+     * tunnel that keeps changing its name.
+     */
+    private fun startKeeper(id: String) {
+        if (keepers.containsKey(id)) return
+        val keeper = Thread({
+            val me = Thread.currentThread()
+            var failures = 0
+            try {
+                while (wanted.contains(id)) {
+                    val current = active[id]
+                    if (current == null) {
+                        // The session died by itself. It is still wanted, so the
+                        // replacement is attempted after a backoff rather than
+                        // only at the end of a session that no longer exists.
+                        sleepQuietly(PublicTunnelSchedule.retryDelayMs(failures))
+                        if (!wanted.contains(id)) return@Thread
+                        val retried = connectIfStillWanted(id)
+                        failures = if (retried is Result.Connected) 0 else failures + 1
+                        continue
+                    }
+                    val expiresAt = current.expiresAtMs
+                    if (expiresAt == null) {
+                        // No stated end: the keeper has no moment to act on, so
+                        // it stops rather than inventing one. The session is up
+                        // and the address is whatever the edge issued.
+                        return@Thread
+                    }
+                    val now = clock()
+                    if (!PublicTunnelSchedule.shouldRenew(now, expiresAt)) {
+                        val until = PublicTunnelSchedule.renewAt(expiresAt) - now
+                        sleepQuietly(until.coerceIn(1L, MAX_KEEPER_SLEEP_MS))
+                        continue
+                    }
+                    audit("ssh.renew.start", "target=$id expiresAt=$expiresAt")
+                    val replaced = renewNow(id)
+                    if (replaced is Result.Connected) {
+                        failures = 0
+                    } else {
+                        failures++
+                        audit(
+                            "ssh.renew.failed",
+                            "target=$id code=" +
+                                ((replaced as? Result.Failed)?.code ?: "unknown")
+                        )
+                        sleepQuietly(PublicTunnelSchedule.retryDelayMs(failures))
+                    }
+                }
+            } finally {
+                // Leaving the loop is not the operator's Stop — it may have
+                // found no stated expiry — but the slot has to be freed either
+                // way, or a later connect for this target would never start a
+                // second loop.
+                keepers.remove(id, me)
+            }
+        }, "grom-ssh-public-$id")
+        keeper.isDaemon = true
+        keepers[id] = keeper
+        keeper.start()
+    }
+
+    private fun stopKeeper(id: String) {
+        keepers.remove(id)?.let { thread ->
+            thread.interrupt()
+        }
+    }
+
+    private fun sleepQuietly(millis: Long) {
+        try {
+            Thread.sleep(millis.coerceAtLeast(1L))
+        } catch (_: InterruptedException) {
+            // A Stop interrupts the wait; the loop re-checks the intent.
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    /**
+     * Replaces a live session with a new one, without the operator asking.
+     *
+     * The old session is closed while it is still marked as not being an
+     * operator stop, so the session listener does not record a spurious
+     * `SSH_SESSION_CLOSED` failure over a renewal that is working.
+     */
+    private fun renewNow(id: String): Result {
+        val previous = active.remove(id)
+        if (previous != null) {
+            previous.stoppedByOperator = true
+            runCatching { previous.banner?.close() }
+            runCatching { previous.session.close(true) }
+            runCatching { previous.client.stop() }
+        }
+        return connectIfStillWanted(id)
+    }
+
+    /**
+     * Connects, then closes the result if the operator stopped while the
+     * connection was in flight.
+     *
+     * A renewal is a background action on the operator's behalf, not a licence to
+     * keep a tunnel alive after they pressed Stop. The window is small but real:
+     * the socket work happens outside any lock, so a Stop can land between the
+     * request and the answer. Without this check the answer would re-register a
+     * session the operator had already closed, and the row would show a tunnel
+     * that Stop did not stop.
+     */
+    private fun connectIfStillWanted(id: String): Result {
+        val result = connect(id)
+        if (result is Result.Connected && !wanted.contains(id) && active.containsKey(id)) {
+            disconnect(id)
+        }
+        return result
     }
 
     // ------------------------------------------------------------------ helpers
@@ -681,25 +950,38 @@ class SshTunnelManager(
     companion object {
         private const val CONNECT_TIMEOUT_MS: Long = 15_000
         private const val AUTH_TIMEOUT_MS: Long = 15_000
+
+        /**
+         * The longest the renewal loop sleeps in one go. Waking periodically
+         * keeps an injected clock honest in tests and lets a Stop be noticed
+         * without waiting out an hour-long session.
+         */
+        private const val MAX_KEEPER_SLEEP_MS: Long = 30_000
     }
 }
 
 /**
  * The client-side forwarding policy of the SSH bridge (D58, D111).
  *
- * It answers `true` for one thing only: a `forwarded-tcpip` channel addressed to
- * the exact local endpoint this connection asked to expose. Agent forwarding,
- * X11, local listens and every other destination are refused, so a malicious or
- * misconfigured server cannot use the session to reach another service on the
- * phone.
+ * It answers `true` for one thing only: a `forwarded-tcpip` channel whose
+ * destination is the exact local endpoint this connection asked to expose.
+ * Agent forwarding, X11, local listens and every other destination are refused,
+ * so a malicious or misconfigured server cannot use the session to reach another
+ * service on the phone.
  *
  * The destination is *not* assumed to be loopback. The data plane may be bound
  * to loopback (the default), to the phone's LAN address (which the mesh needs),
  * or to the wildcard, and the forward has to land on whichever of those is
  * actually listening — otherwise the tunnel reports `CONNECTED` and then drops
- * every single connection, which is worse than a refusal because the screen
- * says it is fine (D111). The address is taken from our own request, never from
- * the server, so the rule stays exactly as narrow as one endpoint.
+ * every connection, which is worse than a refusal because the screen says it is
+ * fine (D111). The address is taken from our own request, never from the server,
+ * so the rule stays exactly as narrow as one endpoint.
+ *
+ * MINA hands this filter the endpoint the client is about to *dial*, which is the
+ * local destination (D137 measured this against a real in-process server: the
+ * address passed in is the local target, not the remote bind, even when the
+ * remote port was assigned by the server). Comparing against anything else would
+ * refuse every channel of a working tunnel.
  *
  * This class is pure and unit-tested without a network.
  */

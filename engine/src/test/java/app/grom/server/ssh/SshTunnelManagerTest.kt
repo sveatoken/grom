@@ -781,6 +781,19 @@ class SshForwardingPolicyTest {
         assertFalse(policy.canListen(address("127.0.0.1", 47002), null))
     }
 
+    /**
+     * Measured against a real in-process SSH server (D137): MINA hands this
+     * filter the endpoint the client is about to dial — the local destination —
+     * so a remote port assigned by an edge changes nothing here. Only the
+     * destination decides.
+     */
+    @Test
+    fun `the filter sees the local destination even when the remote port was assigned`() {
+        val edgeTarget = SshForwardingPolicy("127.0.0.1" to 47002)
+        assertTrue(edgeTarget.canConnect(Forwarded, address("127.0.0.1", 47002), null))
+        assertFalse(edgeTarget.canConnect(Forwarded, address("127.0.0.1", 54321), null))
+    }
+
     private fun address(host: String, port: Int): SshdSocketAddress = SshdSocketAddress(host, port)
 
     private companion object {

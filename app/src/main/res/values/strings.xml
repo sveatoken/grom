@@ -92,6 +92,17 @@
     <string name="access_password_set">set</string>
     <string name="access_password_unset">not set</string>
     <string name="access_keys_none">none</string>
+    <!-- A static bearer key for an app that can only send a key (D138). -->
+    <string name="access_bearer_keys">App API keys</string>
+    <string name="access_bearer_none">none</string>
+    <string name="dialog_bearer_title">App API keys</string>
+    <string name="dialog_bearer_none">No app keys. A key is a bearer token: an app that can only send one is given this instead of a password or a signing key.</string>
+    <string name="dialog_bearer_create">Create key</string>
+    <string name="dialog_bearer_remove">Remove all keys</string>
+    <string name="dialog_bearer_secret_title">API key (copy now)</string>
+    <string name="dialog_bearer_secret_body">Send it as:\n\nAuthorization: Bearer %1$s\n\nKey id: %2$s\n\nOnly a hash is stored on this phone. It cannot be shown again.</string>
+    <string name="dialog_bearer_copy">Copy key</string>
+    <string name="toast_bearer_copied">API key copied</string>
     <string name="access_lightning_none">none</string>
     <string name="access_credentials_required">Set a password or add a key first</string>
     <string name="access_public_warning">All interfaces: put a TLS terminator in front of this port</string>
@@ -365,6 +376,19 @@
     <string name="ssh_saved">Server saved</string>
     <string name="ssh_key_required">Generate or paste a private key</string>
     <string name="ssh_password_required">Enter a password</string>
+
+    <!-- A public HTTPS URL through an SSH edge (D137). -->
+    <string name="ssh_provider_vps">VPS (your own server)</string>
+    <string name="ssh_provider_edge">Public URL (SSH edge)</string>
+    <string name="ssh_field_token">Access token (optional)</string>
+    <string name="ssh_token_note">Optional. Without a token the edge issues an anonymous address. The token is encrypted by the Android Keystore and is never shown again.</string>
+    <string name="ssh_edge_hint">Edge host</string>
+    <string name="ssh_edge_note">The edge assigns the port and prints the public HTTPS address on the session. That address changes when the session is renewed.</string>
+    <string name="ssh_public_url_missing">The edge printed no address</string>
+    <string name="ssh_public_url_expires">expires %1$s</string>
+    <string name="ssh_action_copy_url">Copy public URL</string>
+    <string name="ssh_url_copied">Public URL copied</string>
+    <string name="ssh_err_edge_forward">The edge refused to open a tunnel. It may be rate limiting this device or already have one running.</string>
 
     <!-- More than one VPS and an honest credential check (D105-D107). -->
     <string name="ssh_action_test">Test connection</string>
