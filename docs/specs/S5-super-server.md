@@ -698,3 +698,53 @@ has one stable port, one `app/` directory and one data directory:
   (`POST /grom/v1/apps/deploy`) and MUST NOT be reachable on the data plane.
 - The transaction's decisions MUST live in a pure object whose process, socket
   and file effects are injected, so its ordering is asserted on the JVM.
+
+### S5-R070 — a public HTTPS address is measured, and its session is renewed before it ends (D137)
+
+The data plane MAY be published through an SSH edge that assigns a port and
+prints a public HTTPS URL. The tunnel MUST remain the same reverse-forward client
+(D58): one forward, no shell on any server the operator owns, no local or dynamic
+forward.
+
+- A target MUST declare its provider; the provider MUST decide the bind address,
+  the port request and the user-name shape, and MUST NOT be inferred from the
+  host name.
+- An edge forward MUST request port `0` and bind `0.0.0.0`; a target that is not
+  an edge MUST refuse port `0` before a socket exists.
+- The public URL MUST be taken from the address the edge prints, matched by
+  scheme and never by a compiled-in domain, and MUST be the HTTPS spelling when
+  one exists; a plain address alone MUST NOT be reported as the URL.
+- A session that prints no address MUST remain connected and MUST report the
+  address as unknown; the server MUST NOT synthesise one.
+- The forwarding filter MUST keep matching the **local** endpoint the forward
+  dials (D111), which is what MINA hands it even when the edge assigned the
+  remote port; the assignment MUST NOT widen the filter, and the port the edge
+  assigned MUST be recorded from the server's answer rather than assumed.
+- The session length MUST be read from the edge when it states one; when it does
+  not, the documented default MAY be used and MUST be identified as a fallback.
+- Renewal MUST start before the stated end, MUST NOT clear the operator's intent
+  on failure, and MUST back off between attempts.
+- `/v1/status` MUST carry the public URL and its expiry per tunnel, and MUST
+  offer a single top-level address only when exactly one public tunnel is live.
+- The edge's host key MUST be verified with the same TOFU rule as any other
+  target; no provider MAY accept an unverified key.
+- The access token MUST be stored sealed and MUST NOT appear in any status,
+  audit line or projection.
+
+### S5-R071 — a static bearer key is a scoped client credential (D138)
+
+A client that can only send `Authorization: Bearer <key>` MAY be authenticated
+with a static key, and such a key MUST NOT be an operator credential.
+
+- The secret MUST be at least 32 random bytes, MUST be shown at most once, and
+  MUST be stored only as a digest; comparison MUST be constant-time.
+- A key MUST authenticate as a scoped principal, so every existing route check
+  applies to it unchanged.
+- A key's scopes MUST be limited to what a paired device may hold; a
+  configuration that grants more MUST be refused, not filtered at request time.
+- A key MUST count as a credential for a non-loopback bind, and MUST be accepted
+  unless the configuration is password-only.
+- A key that is disabled MUST be refused, and a wrong key MUST produce the same
+  answer as no credential at all.
+- The connect document MUST advertise `bearer` only when at least one enabled key
+  exists.

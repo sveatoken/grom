@@ -54,9 +54,12 @@ check "foregroundServiceType specialUse" \
 check "control bind allow-list" \
   grep -q 'setOf("127.0.0.1", "::1")' "$MAIN/core/BindPolicy.kt"
 
-# 6. no wildcard bind literal outside the two bind-policy files (D39)
+# 6. no wildcard bind literal outside the two bind-policy files (D39). The one
+#    further exception is the *remote* bind a public-URL edge is asked for (D137):
+#    it is a request to the edge, never an address this process listens on, and
+#    it is defined once so the request and the forwarding check cannot drift.
 check "no wildcard bind outside a bind policy" \
-  bash -c "! grep -rn '\"0\.0\.0\.0\"' $MAIN --include='*.kt' | grep -vE 'core/(Super)?BindPolicy\.kt'"
+  bash -c "! grep -rn '\"0\.0\.0\.0\"' $MAIN --include='*.kt' | grep -vE 'core/(Super)?BindPolicy\.kt|ssh/SshTarget\.kt' && [ \$(grep -rl '\"0\.0\.0\.0\"' $MAIN --include='*.kt' | wc -l) -eq 3 ]"
 
 # 7. no hostname resolution on the bind path (S5-R005). The rule is about the
 #    address the data plane binds, which must be a literal; a dialled SSH target
@@ -174,10 +177,13 @@ check "outbound client sockets confined to documented features" \
 check "no committed private key material" \
   bash -c "! grep -rnE 'PRIVATE KEY-----.{0,2}[A-Za-z0-9+/]{40}' $MAIN --include='*.kt'"
 
-# 29. the SSH bridge opens only a remote tcpip-forward: no shell, exec or
-#     subsystem, and the client-side filter allows only the local data plane.
+# 29. the SSH bridge opens only a remote tcpip-forward: no exec, no subsystem,
+#     anywhere. A *shell* request exists in exactly one file, for the public-URL
+#     edge that prints its address on a session channel (D137) — it is never
+#     reachable for a VPS target, where a shell would be a shell on the
+#     operator's server.
 check "sshd surface is tcpip-forward only" \
-  bash -c "! grep -rnE 'createExecChannel|createShellChannel|createSubsystemChannel' $MAIN --include='*.kt' && grep -q 'startRemotePortForwarding' $MAIN/ssh/SshTunnelManager.kt && grep -q 'SshForwardingPolicy' $MAIN/ssh/SshTunnelManager.kt"
+  bash -c "! grep -rnE 'createExecChannel|createSubsystemChannel' $MAIN --include='*.kt' && [ \$(grep -rl 'createShellChannel' $MAIN --include='*.kt' | wc -l) -eq 1 ] && grep -q 'createShellChannel' $MAIN/ssh/TunnelSession.kt && ! grep -q 'createShellChannel' $MAIN/ssh/SshTunnelManager.kt && grep -q 'startRemotePortForwarding' $MAIN/ssh/SshTunnelManager.kt && grep -q 'SshForwardingPolicy' $MAIN/ssh/SshTunnelManager.kt"
 
 # 30. a project reaches only its own key namespace (D61). The prefix is
 #     computed by the engine, the op list is fixed, and an unregistered project
@@ -508,11 +514,13 @@ check "the mesh never switches the system bluetooth radio" \
 check "the ble advertisement fits a legacy pdu and a refusal is shown" \
   bash -c "! grep -q 'addServiceUuid' $MAIN/mesh/android/AndroidMeshRadios.kt && grep -q 'LEGACY_AD_MAX_BYTES' $MAIN/mesh/BleAdvertisement.kt && grep -q 'legacyAdvertisementBytes' $MAIN/mesh/BleAdvertisement.kt && grep -q 'BLE_ADVERTISE_FAILED:' $MAIN/mesh/android/AndroidMeshRadios.kt && grep -q 'radio.error != null' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'fun radioErrorRes' app/src/main/java/app/grom/server/ui/MeshModel.kt"
 
-# 81. The forwarded channel may only reach the endpoint the data plane is
-#     actually bound to (D111). A loopback-only filter accepted the forward and
-#     then refused every connection when the data plane was bound to the phone's
-#     LAN address — a green tunnel that carried nothing. The destination comes
-#     from our own request, so the rule stays exactly one endpoint wide.
+# 81. The forwarded channel may only reach the endpoint we asked for (D111,
+#     D137). A loopback-only filter accepted the forward and then refused every
+#     connection when the data plane was bound to the phone's LAN address — a
+#     green tunnel that carried nothing. The destination stays the *local* one:
+#     D137 measured, against a real MINA server, that the filter is handed the
+#     local target even when the edge assigned the remote port (see check 150,
+#     which covers the recorded assignment).
 check "the forwarded channel may only reach the endpoint we asked for" \
   bash -c "grep -q 'class SshForwardingPolicy(private val local: Pair<String, Int>?)' $MAIN/ssh/SshTunnelManager.kt && grep -q 'client.forwardingFilter = SshForwardingPolicy(local)' $MAIN/ssh/SshTunnelManager.kt && grep -q 'if (address.port != requested.second) return false' $MAIN/ssh/SshTunnelManager.kt && grep -q 'return canonical(host) == canonical(requested.first)' $MAIN/ssh/SshTunnelManager.kt && ! grep -q 'host == \"127.0.0.1\" || host == \"localhost\"' $MAIN/ssh/SshTunnelManager.kt"
 
@@ -1021,6 +1029,55 @@ check "the candidate runs from the staging tree on a port that is not the stable
 #      the second believes it is running code it is not.
 check "a failed stable gate restores the previous code before restarting it" \
   bash -c 'P=engine/src/main/java/app/grom/server/apps/DeployTransaction.kt && B=$(awk "/    private fun rollBack\(/{f=1} f{print} f&&/^    }$/{exit}" "$P") && R=$(printf "%s" "$B" | grep -n "effects.restorePrevious()" | head -1 | cut -d: -f1) && S=$(printf "%s" "$B" | grep -n "effects.startProgram()" | head -1 | cut -d: -f1) && test -n "$R" && test -n "$S" && test "$R" -lt "$S" && printf "%s" "$B" | grep -q "rolledBack = restored == null && restarted == null"'
+
+# 149. A public-URL edge is reached through exactly one session channel, and that
+#      channel lives in one file (D137). The rule "no shell on the operator's
+#      server" (check above) still holds everywhere else: a VPS target must never
+#      be able to ask for one.
+check "the edge's banner channel exists in exactly one file" \
+  bash -c 'F=engine/src/main/java/app/grom/server/ssh/TunnelSession.kt && test -f "$F" && grep -q "createShellChannel" "$F" && [ "$(grep -rl "createShellChannel" engine/src/main/java --include="*.kt" | wc -l)" -eq 1 ] && grep -q "setOut(capture)" "$F" && grep -q "setErr(capture)" "$F" && ! grep -qE "createExecChannel|createSubsystemChannel|createDirectTcpipChannel|allocatePty|setPty" "$F" && M=engine/src/main/java/app/grom/server/ssh/SshTunnelManager.kt && [ "$(grep -c "TunnelSession(" "$M")" -eq 1 ] && grep -q "if (target.isPublicTunnel())" "$M"'
+
+# 150. The port an edge assigns is recorded from the server's answer, not
+#      assumed (D137). It is a measurement that the status document reports; it
+#      plays no part in the forwarding filter, which MINA hands the local
+#      destination (check 81).
+check "the port an edge assigns is captured from the answer" \
+  bash -c 'M=engine/src/main/java/app/grom/server/ssh/SshTunnelManager.kt && grep -q "val bound = established.startRemotePortForwarding" "$M" && grep -q "if (bound != null && bound.port > 0) boundPort = bound.port" "$M" && grep -q "assignedPort = if (target.isPublicTunnel()) boundPort else 0" "$M" && grep -q "\"assignedPort\" to (current?.assignedPort ?: 0)" "$M" && grep -q "SshdSocketAddress(remoteHost, target.remoteForwardPort)" "$M"'
+
+# 151. The edge token is a sealed secret and never travels (D137). It is opened
+#      only to build a session user name, and it appears in no projection.
+check "the edge token is sealed and never projected" \
+  bash -c 'T=engine/src/main/java/app/grom/server/ssh/SshTarget.kt && grep -q "val tokenSealed: String? = null" "$T" && S=engine/src/main/java/app/grom/server/ssh/SshTargetStore.kt && grep -q "tokenSealed = secretBox.seal(typed)" "$S" && grep -q "fun openToken" "$S" && grep -q "\"tokenSealed\" to target.tokenSealed" "$S" && ! grep -qE "\"token\" to" engine/src/main/java/app/grom/server/ssh/SshTarget.kt && ! grep -qE "\"token\" to" engine/src/main/java/app/grom/server/ssh/SshTunnelManager.kt && grep -q "\"tokenSet\" to hasToken()" "$T" && R=engine/src/main/java/app/grom/server/ServerRuntime.kt && grep -q "token=\${saved.hasToken()}" "$R"'
+
+# 152. Port zero means "the server assigns it", and it is only legal for an edge
+#      (D137). A VPS target with port 0 would ask for a port the operator cannot
+#      predict, so the store refuses it before a socket exists.
+check "port zero is refused for a vps target and required for an edge" \
+  bash -c 'T=engine/src/main/java/app/grom/server/ssh/SshTarget.kt && grep -q "const val ASSIGNED_PORT: Int = 0" "$T" && grep -q "remoteForwardPort != SshTarget.ASSIGNED_PORT" "$T" && grep -q "a public-URL edge assigns the port; the forward port must be 0" "$T" && grep -q "if (draft.remoteForwardPort !in 1..65535)" "$T" && S=engine/src/main/java/app/grom/server/ssh/SshTargetStore.kt && grep -q "SshTarget.ASSIGNED_PORT" "$S" && grep -q "if (provider == SshProvider.PINGGY) return null" "$T"'
+
+# 153. Renewal is a schedule, not a hope (D137). The replacement starts before the
+#      stated end, an absent end falls back to the documented default, and the
+#      loop is the only thing that calls it.
+check "renewal is scheduled before the stated end" \
+  bash -c 'P=engine/src/main/java/app/grom/server/ssh/PublicTunnelSchedule.kt && test -f "$P" && grep -q "const val DEFAULT_SESSION_MS" "$P" && grep -q "const val RENEW_LEAD_MS" "$P" && grep -q "fun renewAt(expiresAtMs: Long): Long = expiresAtMs - RENEW_LEAD_MS" "$P" && ! grep -qE "import java\.|import android\.|Socket" "$P" && M=engine/src/main/java/app/grom/server/ssh/SshTunnelManager.kt && grep -q "PublicTunnelSchedule.shouldRenew" "$M" && grep -q "PublicTunnelSchedule.expiresAt" "$M" && grep -q "PublicTunnelSchedule.retryDelayMs" "$M" && grep -q "wanted.remove(id)" "$M" && grep -q "private fun connectIfStillWanted" "$M" && grep -q "result is Result.Connected && !wanted.contains(id)" "$M" && grep -q "keepers.remove(id, me)" "$M"'
+
+# 154. A static bearer key is a scoped client, never the operator (D138). If it
+#      mapped to the operator principal, every scope check in the router would
+#      pass and an app key would be an admin credential.
+check "a bearer key authenticates as a scoped client" \
+  bash -c 'A=engine/src/main/java/app/grom/server/superserver/SuperAuth.kt && F=$(awk "/    fun authenticate\(/{f=1} f{print} f&&/^    }$/{exit}" "$A") && printf "%s" "$F" | grep -q "config.bearerKeyFor(bearer)" && printf "%s" "$F" | grep -q "Principal.Peer(" && printf "%s" "$F" | grep -q "nodeId = \"key:\${key.keyId}\"" && printf "%s" "$F" | grep -q "scopes = scopes" && B=$(printf "%s" "$F" | sed -n "/bearerKeyFor/,/^        }$/p") && ! printf "%s" "$B" | grep -q "Principal.Operator"'
+
+# 155. The bearer secret is stored as a digest and nothing else (D138). A field
+#      that could hold the secret would turn the configuration file into a
+#      credential store, and the key would be readable by anything that reads it.
+check "a bearer key is stored as a digest, never as the secret" \
+  bash -c 'C=engine/src/main/java/app/grom/server/superserver/SuperServerConfig.kt && grep -q "val secretSha256: String" "$C" && ! grep -qE "val secret: String|val token: String" "$C" && grep -q "fun sha256Hex(secret: String)" "$C" && grep -q "fun matches(secret: String?)" "$C" && grep -q "MessageDigest.isEqual" "$C" && grep -q "PeerScope.PEER_GRANTABLE.containsAll(scopes)" "$C" && grep -q "BAD_BEARER_SCOPE" "$C" && grep -q "enabledBearerKeys().isNotEmpty()" "$C"'
+
+# 156. The public address is what the status document offers, and only when there
+#      is exactly one of them (D137). Picking one of several and presenting it as
+#      "the" server would send a client to the wrong tunnel.
+check "the status document reports one public address, never a guess" \
+  bash -c 'M=engine/src/main/java/app/grom/server/ssh/SshTunnelManager.kt && grep -q "\"publicUrl\" to single?.get(\"publicUrl\")" "$M" && grep -q "\"publicUrlCount\" to live.size" "$M" && grep -q "val single = live.singleOrNull()" "$M" && R=engine/src/main/java/app/grom/server/ServerRuntime.kt && grep -q "mapNotNull { it\[\"publicUrl\"\] as? String }" "$R" && grep -q ".singleOrNull()" "$R"'
 
 echo
 TOTAL=$((PASS + FAIL))

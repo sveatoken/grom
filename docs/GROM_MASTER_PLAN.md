@@ -901,6 +901,7 @@ the bind policies it already has (`BindPolicy`, `SuperBindPolicy`, D5, D41, D47)
 | **Cloudflare Tunnel** | the device, outbound | bind `LOOPBACK`; `cloudflared` outside Grom | Cloudflare's edge | none | free tier, an account | works behind CGNAT; the edge sees plaintext unless terminated locally |
 | **frp** | the device, outbound | bind `LOOPBACK`; `frpc` outside Grom | your frps, plus TLS on the legs | a public frps host | a VPS | self-hosted tunnel, Apache-2.0 |
 | **SSH tunnel** | the device, outbound | bind `LOOPBACK`; `ssh -R` | SSH | a host you already SSH to | existing server | lowest-tech option that works everywhere |
+| **Public-URL SSH edge** | the device, outbound | bind `LOOPBACK`; the edge assigns a port (D137) | the edge, for a public HTTPS URL | none (works behind CGNAT) | free tier changes the address hourly; a paid tier or your own VPS makes it stable | `[SHIPPED]` in `v0.35.0` (1AC): same client, same pinned host key, an address read from the edge's banner and renewed before it expires |
 
 ### L.3 What Grom does about tunnels: one narrow case, and nothing else
 
@@ -912,6 +913,14 @@ one `tcpip-forward` per connection, no shell, no exec, no agent/X11 forwarding,
 no local or dynamic forwarding, a host key pinned on first use, and a
 client-side filter that accepts only the local data plane as a destination. It is
 opened by an explicit tap and never by a timer.
+
+Since 1AC the same client can also point at a **public-URL SSH edge** (D137):
+the edge assigns the port, binds the wildcard on its side and prints a public
+HTTPS URL, which Grom reads and reports. The session gains exactly one thing — a
+session channel to read that banner, opened only for an edge — and keeps
+everything else: one forward, no exec, no subsystem, direct channels refused, the
+host key pinned, and the token sealed. The renewal timer exists, and it renews
+*sessions the operator started*; it never starts one on its own.
 
 Everything else stays outside Grom, for the reasons that survive: a bundled
 provider client phones home and is a binary Grom cannot audit at the operator's
@@ -1541,10 +1550,12 @@ allocator), `apps/AppSupervisor.kt` (health arithmetic), the release layout
 (`proc/ChildProcess.kt`, T-05) and the adapter registry (`adapters/`, T-06) have
 no file. T-04 (the deploy health gate, `apps/HealthGate.kt`) exists as of
 phase 1AA (D135) and T-11 (the deploy transaction, `apps/DeployTransaction.kt`)
-as of phase 1AB (D136); both are released (`v0.33.0`, `v0.34.0`). The roadmap's
-§1 names T-12/T-13 (the deploy sources) as the next concrete action, because the
-transaction of phase 1AB consumes a candidate that nothing in the tree produces
-yet.
+as of phase 1AB (D136); both are released (`v0.33.0`, `v0.34.0`). Phase 1AC
+(D137, D138) added a public HTTPS address through an SSH edge and a static bearer
+key for clients that can only send one header; it is released as `v0.35.0`. The
+roadmap's §1 names T-12/T-13 (the deploy sources) as the next
+concrete action, because the transaction of phase 1AB consumes a candidate that
+nothing in the tree produces yet.
 
 Gate: `tools/run-gates` **15/15**, plus `AppSpecTest`, `AppPortsTest`,
 `AppSupervisorTest`, `AppSecretsTest` and `PairingTest`, plus the

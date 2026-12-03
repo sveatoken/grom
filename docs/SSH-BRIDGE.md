@@ -13,8 +13,13 @@ VPS (public)                          Phone (behind CGNAT)
       └──────────── SSH server ◄────────────┘  (initiated by the phone)
 ```
 
-The tunnel is initiated from the device. No inbound port forward, no CGNAT
-workaround and no third-party tunnel service is involved.
+The tunnel is initiated from the device. No inbound port forward and no CGNAT
+workaround are involved.
+
+Grom can also point the same client at a **public-URL SSH edge** (D137) instead
+of a VPS it owns. The edge assigns the port, binds the wildcard on its side and
+prints a public HTTPS URL; the session is otherwise identical — one forward, and
+no shell on any server the operator owns. Section 7b covers it.
 
 ---
 
@@ -22,16 +27,21 @@ workaround and no third-party tunnel service is involved.
 
 | Operation | Allowed |
 |---|---|
-| `tcpip-forward` (server listens, forwards to the phone) | yes, one port |
-| Shell / `exec` / subsystem | **never** |
+| `tcpip-forward` (server listens, forwards to the phone) | yes, one endpoint |
+| Shell / `exec` / subsystem | **only for a public-URL edge, and only to read its banner** (D137) |
 | Agent forwarding, X11 forwarding | **never** |
 | Local or dynamic forwarding (`-L`, `-D`) | **never** |
 | `direct-tcpip` channels | **never** |
 
 This is enforced twice:
 
-1. Grom never creates a shell, exec or subsystem channel, and it calls
-   `startRemotePortForwarding` exactly once per connection.
+1. Grom calls `startRemotePortForwarding` exactly once per connection and never
+   creates an exec or subsystem channel. The single exception is a session
+   channel on a public-URL edge (`ssh/TunnelSession.kt`): the edge prints the
+   public address there and nowhere else, and it is opened **only** when the
+   target's provider is the edge. A VPS target can never ask for one, so on the
+   operator's own server the rule above is unchanged — check 29 pins the file
+   count and the guard.
 2. The client installs `SshForwardingPolicy`, which accepts a `forwarded-tcpip`
    channel only when the destination is **exactly the endpoint this connection
    asked to expose** — the address and port returned by `localDataPlane()`, taken
@@ -193,7 +203,10 @@ loopback-only and reach it through the SSH session itself.
 | `SSH_AUTH_FAILED` | the server rejected the username, the password or the key (stage `auth`) |
 | `SSH_AUTH_METHOD_NOT_ALLOWED` | the server said which methods it accepts and the stored credential's method is not among them — password login is off, or key login is off (stage `auth`, D110) |
 | `SSH_FORWARD_REFUSED` | the server refused the remote port (already in use, or forwarding forbidden) — distinct from a network failure (D78) |
+| `SSH_EDGE_REFUSED` | a public-URL edge refused to open a tunnel — rate limiting, or the plan already has one running (D137) |
+| `BAD_TOKEN` | the edge token is blank, too long, or contains whitespace |
 | `BAD_FORWARD_PORT_CONFLICT` | the store refused a second target on the same host with the same forward port |
+| `BAD_FORWARD_PORT` | a VPS forward port outside 1..65535, or an edge target that did not ask for port 0 |
 | `SSH_UNAVAILABLE` | this build has no Ed25519 provider (`preflight` only) |
 | `SSH_FAILED` | anything else; the message is never the driver's |
 
@@ -310,6 +323,83 @@ address it was told about no longer exists, so the tunnel stays `connected` and
 stops delivering. Reconnect after a network change; the row reports the state it
 measured, and nothing pretends otherwise.
 
+## 7b. A public HTTPS URL through an SSH edge (D137)
+
+A VPS tunnel needs a VPS. If the goal is only "a public HTTPS address that reaches
+this phone", an SSH edge does the same job from a provider that already has the
+public side:
+
+```
+Phone (behind CGNAT)                        Edge (public)
+────────────────────                        ─────────────
+127.0.0.1:47002  (Grom data plane)          https://<name>.<edge-domain>
+      ▲                                            ▲
+      │ forwarded-tcpip                            │ TLS terminated by the edge
+      └──────── SSH session :443 ◄─────────────────┘
+              outbound, started by the phone
+```
+
+### What the provider changes
+
+| | VPS target | Edge target |
+|---|---|---|
+| Remote port | the operator picks it (`47002` by default) | **0** — the edge assigns one |
+| Bind address | `127.0.0.1` | `0.0.0.0`, because incoming channels are matched against the address that was requested |
+| Credential | Ed25519 key or password | optional token, in the **user name**, plus the `auth` keyword; the password is a placeholder the edge ignores |
+| Address | the operator configures a proxy in front | printed by the edge on a session channel |
+| Lifetime | as long as the session | stated by the edge (an hour on the free plan); renewed before it ends |
+
+### How the address is obtained
+
+The edge prints it once, on the session channel, as a few plain lines. Grom reads
+that channel (`ssh/TunnelSession.kt`, capped at 8 KiB and a few seconds), parses
+it (`PublicUrl`), and reports the **HTTPS** spelling. A hard-coded domain would
+break the day the edge changes domain, so the parser matches by scheme and only
+excludes the edge's own pages.
+
+If the edge prints nothing, the tunnel stays connected and the row says the
+address is unknown. Grom does not invent one.
+
+### Renewal
+
+The free plan ends the session after an hour, and the address dies with it. Two
+minutes before the stated end, Grom starts a replacement session and reports the
+new address; a failed attempt backs off (5 s, 10 s, 20 s, capped at 60 s) and does
+not clear the operator's intent. The address changes on every renewal — a stable
+URL is the edge's paid tier or the operator's own VPS.
+
+### What is still true about the security
+
+- **The host key is pinned on first use**, like every other target. The edge's key
+  changing is `HOST_KEY_MISMATCH`, with no "accept anyway". Accepting any key
+  would let an on-path attacker receive exactly the traffic Grom's credentials
+  travel in.
+- **The token is sealed** by the Android Keystore and is never in a status
+  document, an audit line or the UI.
+- **The edge never reaches the control plane.** The forward lands on the data
+  plane (47002) and nowhere else; the control plane stays on loopback (D5).
+- **TLS is the edge's**, not Grom's (D47). The hop from the edge to the phone is
+  the SSH tunnel, encrypted by SSH.
+
+### What was measured, and what was not
+
+The live edge **was** reachable from this environment (2026-12-02) and was
+exercised with the same `sshd-core 2.13.1` client the app ships: the handshake
+(`SSH-2.0-Pinggy.IO`), `auth+http` authentication, a `0.0.0.0:0` forward with an
+assigned port, the banner (two HTTPS addresses, `Your tunnel will expire in 60
+minutes`, and `dashboard.pinggy.io` which the parser drops), the RSA host key
+(`sha256` Base64 `7208O3+gtzwdBVNHCUy9fy4m3EhTLmittcKYEDOnIq8=`), and a request
+carried end to end — the loopback program answered `HTTP 200` and logged the hit,
+with a filter that mirrors `SshForwardingPolicy` and logged
+`dest=127.0.0.1:<port> -> true`.
+
+**Not measured:** the renewal moment of a real 60-minute session (the schedule is
+unit-tested; the fifty-eight-minute behaviour is not), address stability across
+renewals, Doze/background survival, and anything on a physical phone. The run on
+a phone is still the first thing to do there.
+
+---
+
 ## 8. Licensing
 
 `sshd-core` (Apache-2.0), `net.i2p.crypto:eddsa` (CC0-1.0) and SLF4J (MIT) are
@@ -331,10 +421,12 @@ message on these transitions only:
 | `ssh.closed` (unexpected) | `Grom: external server disconnected.` |
 | `ssh.failed` | `Grom: external server connection failed (CODE).` |
 | `ssh.hostkey.mismatch` | `Grom: external server key changed; refused.` |
+| `ssh.renew.failed` | `Grom: public URL could not be renewed.` |
 
 `ssh.disconnect` (a deliberate tap), `ssh.hostkey.learned`,
-`ssh.hostkey.unverified`, `ssh.verify` (D106) and `ssh.active` (D107) do **not**
-notify: the first is the operator's own action, the next two are part of the
+`ssh.hostkey.unverified`, `ssh.verify` (D106), `ssh.active` (D107),
+`ssh.public.url` (an address was issued), `ssh.public.missing` (the edge printed
+none) and `ssh.renew.start` (a scheduled renewal began) do **not** notify: the first is the operator's own action, the next two are part of the
 first-use handshake the operator is looking at right now, and the last two are
 the result of a tap the operator just made.
 

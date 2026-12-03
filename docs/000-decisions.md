@@ -3162,3 +3162,148 @@ route, staged deployment of *dependencies* (`node_modules`), a UI for the
 transaction, and a hook that makes a scheduled watch repair the health of the
 live release rather than report it.
 
+
+## D137 — A public HTTPS URL is the same tunnel with a provider, and its address is read, never guessed
+
+**Context.** Grom already had an in-process reverse SSH client (`SshTunnelManager`,
+Apache MINA SSHD 2.13.1, D58) but only for a server the operator owns: a fixed
+remote port, a loopback bind, and no address to report. A client that needs a
+public HTTPS endpoint had nothing.
+
+**Decision.** A target gains a *provider*: `vps` (the existing behaviour,
+unchanged) or `pinggy` (a public-URL SSH edge). The same client, the same
+forward, the same credential ordering; three things differ and each is a
+measured property of the edge, not a preference:
+
+1. **The port is requested as 0.** The edge assigns it. A VPS target with port 0
+   is refused by the store, because it would ask for a port the operator cannot
+   predict.
+2. **The bind address is `0.0.0.0`.** The reference implementation requests the
+   wildcard because the edge matches incoming channels against the address that
+   was asked for; a loopback request would then receive nothing. Measured against
+   the live edge (2026-12-02): a `0.0.0.0:0` request is accepted and the edge
+   assigns a port.
+3. **The address arrives on a session channel.** The edge prints it; a
+   forward-only session never learns it. `ssh/TunnelSession.kt` is the only file
+   in the tree that opens a session channel, and it is reached only when
+   `target.isPublicTunnel()` — a VPS target can never ask for a shell, so D58's
+   "no shell on the operator's server" still holds where it matters.
+
+**Rules.**
+
+1. **The client offers the edge's user-name shape.** The token (optional, sealed
+   like every other secret) is the first component, then the `auth` keyword that
+   makes the edge offer password authentication, then the tunnel type. The
+   password is a placeholder the store supplies; the operator is not asked to
+   invent one for a service that discards it.
+2. **The address is read by scheme, never by domain.** `PublicUrl` matches
+   `https?`/`tcp`/`tls` URLs, drops the edge's own pages, and ranks HTTPS first.
+   A hard-coded domain would silently stop matching the day the edge moves.
+   The reported URL is the first **HTTPS** one; a plain address alone is
+   reported as known but never as *the* URL.
+3. **Nothing is invented.** If the edge prints no address, the tunnel stays up
+   and the row says the address is unknown (`ssh.public.missing` in the audit).
+   If the edge states no session length, `PublicTunnelSchedule` falls back to the
+   documented free-plan hour **and the fallback is a constant a test can name**,
+   never a number written into a report as if it were measured.
+4. **Renewal happens before the end, not after it.** The replacement starts
+   `RENEW_LEAD_MS` (two minutes) before the stated end, so the address changes
+   while the old one still answers. A failed renewal backs off (5 s doubling to
+   60 s) and does not clear the operator's intent: a dropout is not a Stop.
+5. **The forwarding policy is unchanged from D111, and that is measured.** This
+   was written the other way round first: the filter was read as comparing the
+   *remote* requested endpoint and "fixed" accordingly — after which an
+   in-process MINA server refused every channel. Instrumenting the filter showed
+   what MINA actually passes it: the **local destination** the client is about to
+   dial (`127.0.0.1:<data plane port>`, or the LAN address when the plane is
+   bound there), never the remote bind, even when the remote port was assigned.
+   The original rule was correct and is restored, and the assigned port plays no
+   part in the filter.
+6. **The assigned port is a measurement that is reported.** `startRemotePortForwarding`
+   returns the bound address; the port from that answer is what the row and the
+   status document carry. Nothing derives it from the URL or guesses what the
+   edge will pick.
+7. **The address travels, the host does not.** `/v1/status` carries
+   `publicUrl`, `expiresAtMs` and the count of live public tunnels, and offers a
+   single top-level `publicUrl` **only when exactly one** tunnel is live. With
+   several, Grom does not pick one and call it "the" server.
+8. **The host key is still pinned.** The edge's key is TOFU like any other, and a
+   changed key is `HOST_KEY_MISMATCH` with no "accept anyway" — the free plan
+   fronts a domain, but weakening the check to "any key" would let an on-path
+   attacker receive the traffic Grom's credentials travel in.
+
+**What was measured against the live edge (2026-12-02).** Using the same
+`sshd-core 2.13.1` client the app ships: the TCP handshake succeeded and the
+server identified itself as `SSH-2.0-Pinggy.IO`; authentication with the
+`auth+http` user name and the placeholder password succeeded; a
+`startRemotePortForwarding(0.0.0.0:0, …)` request was accepted and the edge
+assigned ports (`9`, `3`, `5`, `1`, `8` across runs — it varies); the session
+channel printed the banner, including `Your tunnel will expire in 60 minutes` and
+two HTTPS addresses, plus `https://dashboard.pinggy.io`, which the parser drops;
+the edge's key is **RSA** with SHA-256 (Base64)
+`7208O3+gtzwdBVNHCUy9fy4m3EhTLmittcKYEDOnIq8=`. A request to the issued
+`https://<id>.free.pinggy.net` address returned `HTTP 200` with the body of a
+loopback server, and that server logged the hit — with a forwarding filter that
+mirrors `SshForwardingPolicy` (only `TYPE_FORWARDED`, only `127.0.0.1:<port>`),
+which logged `dest=127.0.0.1:47998 -> true`. Without an explicit forwarding
+filter the same probe received an empty reply and no request arrived, which is
+what makes the filter, not the edge, the thing that carries traffic.
+
+**What is still not measured.** No physical phone has run this, and a full
+60-minute session was not held to its renewal moment: the schedule is a pure
+function with unit tests, the *behaviour at fifty-eight minutes* is not observed.
+Address stability across renewals and background survival under Doze are
+therefore unmeasured. The free plan's address changes on every new session, so a
+stable URL needs the edge's paid tier or the operator's own VPS. UDP is not
+reachable through an SSH session channel. The data plane still has no TLS in
+process (D47): the edge terminates TLS, and the hop from the edge to Grom's port
+is the SSH tunnel.
+
+*Deliberately not done:* a tunnel provider abstraction for more than one edge, a
+`direct-tcpip` call to the edge's metadata services (the reference implementation
+uses them; Grom does not need them and they widen the filter), a persistent
+subdomain configuration, and a UI that shows a countdown beyond the minutes the
+row already prints.
+
+## D138 — A static bearer key is a scoped client, and only its digest is stored
+
+**Context.** The data plane could authenticate two kinds of caller: a password
+exchange that mints a session token, and an Ed25519 signature over a canonical
+string. An ordinary third-party app can do neither. It has a field labelled
+"Server URL" and a field labelled "API key", and it sends
+`Authorization: Bearer <key>` on every request.
+
+**Decision.** A new credential type: a static bearer key. The secret is 32 random
+bytes in the same shape as a session token (`Token.generate()`), shown to the
+operator **once** at creation, and stored only as a SHA-256 hex digest.
+
+1. **A fast hash is the right hash.** The secret is 256 bits of machine
+   randomness, so there is no dictionary to attack and a KDF would only make
+   every request cost battery. The comparison is constant-time and every enabled
+   key is checked without an early exit.
+2. **It is not the operator.** A key authenticates as
+   `Principal.Peer(nodeId = "key:<keyId>", scopes = <its scopes>)`, so every
+   existing scope check in the router applies to it unchanged. The audit actor is
+   `bearer:<keyId>`, never the secret.
+3. **It cannot exceed what a paired device may hold.** The scopes are limited to
+   `PeerScope.PEER_GRANTABLE`; a key that asks for `apps.control` is refused by
+   `validate` with `BAD_BEARER_SCOPE` rather than accepted and filtered later.
+4. **It is a key-style mechanism.** It is accepted when the configuration is not
+   password-only, and it counts as a credential for a non-loopback bind — a
+   phone on the LAN with only a bearer key is no longer a bind the policy
+   refuses.
+5. **The document never advertises what it cannot honour.** `/grom/v1/connect`
+   lists `bearer` only when at least one enabled key exists.
+6. **Nothing secret is written.** `SecretBox` is not involved: a key is random,
+   not remembered, so the file holds `secretSha256` and nothing else. Revoking is
+   deletion; there is no way to recover a lost key, and the UI says so.
+
+**What it still cannot do.** There is no per-key rate limit beyond the existing
+per-client request limiter, no expiry date on a key, and no scope editor (a key
+is issued with the grantable set). No Binder method was added — the UI writes the
+configuration through the store it already owns — so `API_VERSION` stays 13.
+
+*Deliberately not done:* per-key quotas, key rotation with an overlap window,
+scoped keys narrower than the grantable set chosen in the UI, and any use of a
+bearer key for the control plane (the control plane keeps its own token and never
+leaves loopback).

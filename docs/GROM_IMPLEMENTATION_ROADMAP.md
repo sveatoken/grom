@@ -38,6 +38,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1Z — releases, pointers and rollback** | **done** | `apps/ReleaseStore.kt` — `releases/<v>/` beside a `<v>.json`, `current`/`previous` pointer files, a staging rename for every write, retention that protects current + previous + proven releases and reports reclaimed bytes, and a rollback that copies `releases/<previous>/` back into `app/`; `AndroidAppManager.createRelease/releases/rollback` stop the program before the swap (gated by `AppReleaseManagerTest`); `GET /v1/apps/{id}/releases` (`apps.read`) and `POST /v1/apps/{id}/rollback` (`apps.control`, never peer-grantable) plus three loopback routes; D134, S5-R067 |
 | **1AA — a release is proven before it is relied on** | **done** | `apps/HealthGate.kt` — a pure decision with the four outcomes of §G.4: `PASSED` on two consecutive successes within the grace, `FAILED` when the process exits while the gate is open, `TIMED_OUT` when the grace ends with no answer (the never-up case) and `UNSTABLE` when it answered but never twice in a row (the flake case); `HealthGateRunner` drives it from a probe with an injected clock and sleep, so the loop is tested without a socket; `apps/AppProbe.kt` is the single loopback GET that the gate and the watchdog share; `AndroidAppManager.prove()` measures a running program and records the verdict in `status()`, and `createRelease(requireGate = true)` stores a release only when the gate passed (`stored = false` plus a stable code otherwise); `GET /v1/apps/{id}/gate` (`apps.read`) and the operator's `POST /grom/v1/apps/gate`; D135, S5-R068 |
 | **1AB — a deploy proves the candidate before it replaces anything** | **done** | `apps/DeployTransaction.kt` (`AppDeploy`) owns the order of §G.4's steps over thirteen injected effects, so no socket, process or file lives in the decision; `ReleaseStore` grew `promote` (rename only), `publish` (`proven`, then `previous`, then `current` last), `install` (materialise a release into `app/`) and `restorePrevious`/`discardPrevious` (the one-generation undo, which is what lets a **first** deploy roll back), with `commit` = `promote` + `publish`; `AppLauncher.build` takes a `codeDir`, so the candidate is launched from `releases/<version>.staging/` on a temporary port that is never remembered in `ports`; `AndroidAppManager.deploy()` runs the candidate gate, the swap and the stable gate without holding the manager's lock, records the stable verdict for `status()`/`GET …/gate`, and rolls the parked code back when the stable start, the stable gate or the pointer write fails; `POST /grom/v1/apps/deploy` is operator-only and there is no data-plane deploy route; D136, S5-R069 |
+| **1AC — a public HTTPS address, and a key an ordinary app can send** | **done** | `ssh/SshTarget.kt` gained a provider (`vps` behaves exactly as before; `pinggy` asks for port **0** on the wildcard and derives its user name from an optional sealed token); `ssh/TunnelSession.kt` is the only file that opens a session channel and is reached only for an edge; `ssh/PublicUrl.kt` parses the address the edge prints (matched by scheme, HTTPS first, the edge's own pages excluded) and its stated lifetime; `ssh/PublicTunnelSchedule.kt` renews two minutes before the stated end with a bounded backoff; `SshTunnelManager` reports `publicUrl`/`expiresAtMs`/`assignedPort` per tunnel, and `/v1/status` offers a single top-level address only when exactly one tunnel is live. `SuperServerConfig` gained a **static bearer key** that stores only `secretSha256`, and `SuperAuth` maps it to a *scoped* principal limited to `PEER_GRANTABLE`, so `Authorization: Bearer ...` reaches the same routes a paired device may use. D137, D138, S5-R070, S5-R071 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
 | **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the twelve `/grom/v1/apps/*` control routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB. Still missing: dependency installation, the sources that produce a candidate (T-12/T-13), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -45,24 +46,30 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.34.0` (versionCode 36), which carries **1AB** (T-11) on top
-of **1AA** (T-04). The fifteen gates in `tools/run-gates` are the baseline; every
-phase below adds tests, not gates that replace them.
+Current version: `0.35.0` (versionCode 37). **Phase 1AC** (D137, D138) is
+released as `v0.35.0` and described in §15. The fifteen gates in
+`tools/run-gates` are the baseline; every phase below adds tests, not gates that
+replace them.
 
-**Phases 1AA (T-04) and 1AB (T-11) are released as `v0.33.0` and `v0.34.0`.**
-They are described in §13 and §14. "Done" on a row means the code and its JVM
-tests are in the tagged tree and the release workflow built and published both
-APKs — not that anything was measured on a physical phone (B2).
+**Phases 1AA (T-04), 1AB (T-11) and 1AC are released as `v0.33.0`, `v0.34.0`
+and `v0.35.0`.** They are described in §13, §14 and §15. "Done" on a row means
+the code and its JVM tests are in the tagged tree and the release workflow built
+and published both APKs — not that anything was measured on a physical phone
+(B2). For 1AC specifically, the live edge was exercised from this environment:
+handshake, authentication, the port-0 assignment, the banner, the host key and a
+request carried end to end through the tunnel were measured (D137). The renewal
+moment of a full 60-minute session and everything on a physical device were not.
 
-**The next concrete action** is **T-12/T-13, the sources that produce a
+**The next concrete action** is still **T-12/T-13, the sources that produce a
 candidate**, because T-11 now consumes one: a deploy reads
 `releases/<version>.staging/` and refuses with `DEPLOY_STAGING_MISSING` when
 nothing put it there. Until T-12 (a local directory or ZIP through the system
 picker) or T-13 (an HTTPS archive) exists, the transaction is reachable only by an
 operator or a test that stages the tree by hand. T-16/T-17, T-03 and T-11 landed
-as 1Y, 1Z and 1AB; T-05, T-06 and T-07 still have no file, and §4 records what
-that means for closing 1B. §9–§14 below record exactly what landed, what is
-deliberately still open, and why.
+as 1Y, 1Z and 1AB; 1AC added the public URL and the static bearer key (D137,
+D138) and is released as `v0.35.0`. T-05, T-06 and T-07 still have no file, and §4
+records what that means for closing 1B. §9–§15 below record exactly what landed,
+what is deliberately still open, and why.
 
 ---
 
@@ -1054,7 +1061,7 @@ Tasks closed, each mapped to the class that actually exists:
 | T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
-Gate: `tools/test-policy` **148/148** (this phase added #111–#115), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 156), `docs/APPS.md`.
 
 ---
 
@@ -1088,7 +1095,7 @@ Still open, and why:
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
-Gate: `tools/test-policy` **148/148** (this phase added #116–#120), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 156), `docs/APPS.md`.
 
 ---
 
@@ -1132,7 +1139,7 @@ hostname for which client) — the tunnel or a relay remains how the world reach
 the data plane; and the deploy transaction (T-11), which landed as phase 1AB (§14)
 in, now has a gate (T-04, §13), and still has no source (T-12/T-13).
 
-Gate: `tools/test-policy` **148/148** (1Y added #127–#132), `GatewayTest` (15
+Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 156), `GatewayTest` (15
 cases against a real loopback program), `AppsRouterTest` (13 cases), `docs/APPS.md`
 §5.4a, `docs/specs/S5-super-server.md` S5-R066.
 
@@ -1191,7 +1198,7 @@ pointers are flipped, and the program is started again. No network, no compiler.
 A start that fails after the swap is reported **beside** the rollback, not folded
 into it: the version did change, and hiding that would hide which one is on disk.
 
-Gate: `tools/test-policy` **148/148** (1Z added #133–#136), `ReleaseStoreTest`
+Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 156), `ReleaseStoreTest`
 (34 cases on the JVM, 23 when 1Z landed), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
 (13 cases), `RouterTest` (`AppsRoutesTest` adds the three control-plane routes),
 `docs/APPS.md` §5.4a, `docs/specs/S5-super-server.md` S5-R067.
@@ -1250,7 +1257,7 @@ changes. The streak, not the running total, is what passes the gate.
 landed as **1AB** (§14); the sources that produce a candidate (T-12/T-13); a UI
 action for `prove`/`requireGate`; and any measurement on a physical phone.
 
-Gate: `tools/test-policy` **148/148** (1AA added #137–#142), `HealthGateTest`
+Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 156), `HealthGateTest`
 (15 cases), `HealthGateRunnerTest` (6 cases), `AppProbeTest` (6 cases against a
 real loopback `ServerSocket`), `AppHealthGateManagerTest` (7 cases, three of them
 exercising a real spawn, and one of those answering it on the port the manager
@@ -1317,9 +1324,91 @@ physical device.
 `releases/<version>.staging/` (T-12/T-13), no dependency installation, no Binder
 method or UI for a deploy (API 14), and no data-plane route at all.
 
-Gate: `tools/test-policy` **148/148** (1AB added #143–#148), `DeployTransactionTest`
+Gate: `tools/test-policy` **148/148** at the time (1AB added #143–#148; 1AC added #149–#156), `DeployTransactionTest`
 (14), `ReleaseStoreTest` (34), `AppDeployManagerTest` (8), `DeployIntegrationTest`
 is not a separate file — the end-to-end proof is `AppDeployManagerTest`, which
 spawns a real program; `docs/APPS.md` §5.4c, `docs/specs/S5-super-server.md`
 S5-R069.
 
+
+---
+
+## 15. A public HTTPS address, and a key an ordinary app can send (D137, D138)
+
+Phase **1AC**, released as `v0.35.0`. Two gaps were closed and neither of them
+touched the control plane, T-12/T-13, the Hosted-apps UI, API 14 or signing.
+
+### 15.1 The public URL (D137)
+
+Before this phase Grom could only tunnel to a server the operator owns: fixed
+remote port, loopback bind, no address to report. A client that needs a public
+HTTPS endpoint had nothing.
+
+| What changed | Where |
+|---|---|
+| A provider on the target: `vps` (unchanged behaviour) or `pinggy` | `ssh/SshTarget.kt` |
+| Port **0** and the wildcard bind for an edge; the derived user name; a sealed, optional token | `SshTarget`, `SshTargetStore` (file version 3) |
+| The only session channel in the tree, reached only for an edge | `ssh/TunnelSession.kt` |
+| The address parser: by scheme, HTTPS first, the edge's own pages excluded, bounded input | `ssh/PublicUrl.kt` |
+| Renewal two minutes before the stated end, with a bounded backoff | `ssh/PublicTunnelSchedule.kt` |
+| `publicUrl` / `expiresAtMs` / `assignedPort` per tunnel, one top-level address in `/v1/status` | `SshTunnelManager`, `ServerRuntime` |
+| URL row with **Copy** and **Stop**, provider picker and token field | `GromActivity.kt` (SSH section) |
+
+**A claim I had to withdraw during this phase.** I first read
+`SshForwardingPolicy` as comparing the *remote* requested endpoint and "fixed" a
+latent bug where a forward port differed from the data plane's. The in-process
+SSH integration test refused every channel after that change, so I instrumented
+the filter against a real MINA server: MINA hands it the **local destination**
+(`127.0.0.1:<data plane port>`, or the LAN address when the plane is bound
+there), never the remote bind — even when the remote port was assigned. The
+original D111 rule was correct and is restored; the extra machinery is gone.
+Check 81 is back to the local-endpoint assertions and the class comment now
+records the measurement instead of the guess.
+
+### 15.2 The static bearer key (D138)
+
+The data plane could authenticate a password exchange or an Ed25519 signature.
+An ordinary app can do neither — it has a URL field and an API-key field.
+
+- `BearerKeyConfig` stores `secretSha256` and nothing else; the secret is 32
+  random bytes, shown once, compared in constant time.
+- `SuperAuth.authenticate` maps a matching key to
+  `Principal.Peer(nodeId = "key:<id>", scopes = …)`, so every existing scope
+  check applies unchanged.
+- Scopes are limited to `PeerScope.PEER_GRANTABLE`; a key asking for
+  `apps.control` is refused by `validate` (`BAD_BEARER_SCOPE`).
+- `/grom/v1/connect` lists `bearer` only when an enabled key exists.
+- The Access screen creates and removes keys through the store it already
+  writes, so `API_VERSION` stays **13** and no Binder method was added.
+
+### 15.3 What is proven here, and what is not
+
+**Proven on the JVM:** the parser (14 cases), the wait loop (5), the schedule
+(6), the bounded capture (4), the store's provider/port/token rules (8 new), the
+filter's destination rule (1), the bearer key (15) and its routing consequence
+(6) — 59 new cases. `tools/test-policy` has **156** checks; #149–#156 pin the one-session-channel
+rule, the recorded assigned port, the sealed token, port 0, the renewal schedule,
+the scoped principal, the digest-only storage and the single public address.
+
+**Measured against the live edge (2026-12-02), and what still is not.** The edge
+was reachable from this environment: the handshake, `auth+http` authentication,
+a port-0 forward with an assigned port, the banner (two HTTPS addresses, a stated
+60-minute lifetime and the dashboard address the parser drops), the RSA host key
+(`sha256` Base64 `7208O3+gtzwdBVNHCUy9fy4m3EhTLmittcKYEDOnIq8=`) and a **request
+carried end to end** — `HTTP 200`, the loopback program's body, and the program's
+own log line — were all observed, with a forwarding filter that mirrors
+`SshForwardingPolicy`. What is **not** measured: the renewal moment of a real
+60-minute session (the schedule is unit-tested, the fifty-eight-minute behaviour
+is not), address stability across renewals, background survival under Doze, and
+any physical phone. The first thing to do on a phone is connect once and read the
+row.
+
+### 15.4 What is still open
+
+1. **T-12/T-13** — still the next action, unchanged by this phase.
+2. **A stable URL** — the free plan's address changes on every renewal; the
+   edge's paid tier or the operator's own VPS is the only stable answer.
+3. **UDP** — not reachable through a session channel; the edge's CLI does it, the
+   SSH protocol does not.
+4. **Per-key limits** — no expiry, no per-key rate limit, no scope editor.
+5. **B2** — no physical phone, so `androidTest` is still empty.
