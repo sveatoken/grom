@@ -40,7 +40,7 @@ packaged into `jniLibs` by `scripts/build-node-android.sh --install` (D34).
 
 | Component | Version | Licence | Purpose | Build |
 |---|---|---|---|---|
-| Node.js (bionic arm64) | 24.22.3 LTS | MIT | the agent runtime itself | runtime |
+| Node.js (bionic arm64) | 24.23.0 LTS | MIT | the agent runtime itself | runtime |
 | libc++ (LLVM runtime) | 30 | Apache-2.0 with LLVM exception | `libc++_shared.so`, required by Node | runtime |
 | OpenSSL | 3.6.5 | Apache-2.0 | `libssl`/`libcrypto`, required by Node | runtime |
 | c-ares | 1.34.9 | MIT | asynchronous DNS inside Node | runtime |

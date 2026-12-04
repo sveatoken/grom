@@ -46,7 +46,7 @@ A claim without a tag is a statement about the plan, not about the product.
 | Two flavours build, one binds | `[SHIPPED]` — `tools/test-policy` 5, 6 |
 | Control plane loopback-only, token-gated, audited | `[SHIPPED]` — D5, D8, D10 |
 | Binder gated by signature twice | `[SHIPPED]` — D15, `tools/verify-ipc-signing` |
-| Node 24.22.3 bionic arm64 runs, including `node:sqlite` | `[SHIPPED]` as a host-executed artefact — `scripts/fetch-node-android.sh --verify` |
+| Node 24.23.0 bionic arm64 runs, including `node:sqlite` | `[SHIPPED]` as a host-executed artefact — `scripts/fetch-node-android.sh --verify` |
 | Super server: password + Ed25519, SSE, plugins, bounds | `[SHIPPED]` at JVM-test level — S5, `SuperServerIntegrationTest` |
 | Reference config (`npub`, `relays`, `remoteBridge`) | `[SHIPPED]` — D52–D54, S5-R032–R034; validated, reference-only, in authenticated `/v1/status` and the sanitized Copy-config export |
 | Embeddable engine (`:engine`) + API 4 | `[SHIPPED]` at JVM-test level — D55/D61, `GromEmbed`, `GromProject`, `ProjectNamespace`, `ProjectRegistry`; manifests proven by policy checks 25/26, namespace by 30 |
@@ -184,7 +184,7 @@ row can be "good" and still improved.
 | 16 | No runtime-adapter contract (always Node) | **build new** | a universal server cannot hard-code one runtime or pretend a Python app is a Node app | `RuntimeAdapter` + Application Manager with honest per-runtime verdicts (§I, §J) `[PLANNED]` |
 | 17 | Cloudflared effectively required | **replace** | a mandatory provider contradicts S1-R004 and makes reachability someone else's product decision | no bundled tunnel, no preferred vendor; a matrix of operator-owned paths (§L) |
 | 18 | No explicit capability model | **build new** | without it, an unsupported operation returns something plausible | capabilities are advertised; unsupported is `501` naming it (S5-R021, S5-R022, D45) `[SHIPPED]` for two plugins |
-| 19 | Bun-specific tooling | **not needed** | couples the platform to one JS runtime's cadence | Node 24.22.3 LTS, assembled and pinned (D35) |
+| 19 | Bun-specific tooling | **not needed** | couples the platform to one JS runtime's cadence | Node 24.23.0 LTS, assembled and pinned (D35) |
 | 20 | Cloudflare / telemetry integrations | **not needed** | D16, S1-R003; a crash reporter is also an exfiltration path for a token | absent; `tools/test-policy` fails on a hardcoded outbound URL `[SHIPPED]` |
 | 21 | One server per device | **good** | phones are single-operator; multi-tenancy needs UIDs Grom does not have | kept and stated as a limitation (§P.7) |
 
@@ -384,7 +384,7 @@ R6 is the concrete meaning of "adding an adapter must not require core changes"
 
 ```
 <ApplicationInfo.nativeLibraryDir>/     read-only, executable
-  libnode.so                            Node 24.22.3 arm64 bionic      [SHIPPED]
+  libnode.so                            Node 24.23.0 arm64 bionic      [SHIPPED]
   libgromruntime-python.so              Phase 3, if the spike passes   [RESEARCH]
 <files>/grom/
   grom-token                            0600 bearer token              [SHIPPED]
@@ -684,7 +684,7 @@ that admits them and one that does not is the difference between Grom and every
 
 ### I.2 Node is the only measured runtime
 
-Node 24.22.3 LTS, bionic arm64, assembled from pinned packages with a SHA-256 per
+Node 24.23.0 LTS, bionic arm64, assembled from pinned packages with a SHA-256 per
 archive and accepted only after it **runs** (D35). `node:sqlite` works (Q8
 closed). The agent is CommonJS with no engine switch, no
 `node_modules`, no bundler, no network at start (D98). That is the bar for a second

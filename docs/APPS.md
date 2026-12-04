@@ -29,12 +29,12 @@ Doze, a vendor killer or a real battery.
 
 ## 2. The Node runtime that ships
 
-`libnode.so` is a repackaged Termux build (`nodejs-lts_24.22.3_aarch64.deb`
+`libnode.so` is a repackaged Termux build (`nodejs-lts_24.23.0_aarch64.deb`
 and its shared objects), executed from the APK native library directory.
 
 | Capability | Result | Note |
 |---|---|---|
-| Version | **v24.22.3**, V8 13.6, `modules` ABI 137 | |
+| Version | **v24.23.0**, V8 13.6.233.17, `modules` ABI 137 | |
 | ARM64 | yes — `aarch64`, bionic | |
 | ESM | **yes**, including top-level `await` | `import` of `node:` builtins works |
 | Multiple independent processes | **yes** — two children of the same runtime, distinct pids | `child_process.spawn(process.execPath, …)` |

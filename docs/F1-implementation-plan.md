@@ -106,7 +106,7 @@ has since been closed:
 2. Nothing has run on a device: no `adb` in the build environment. The boot
    cycle and the vendor task-killer behaviour are unverified. **Still open.**
 3. Q8 — **closed.** `node:sqlite` works on the pinned bionic arm64 runtime
-   (Node v24.22.3): `--verify` prints `Q8 closed: … sqlite=7`, and all ten agent
+   (Node v24.23.0): `--verify` prints `Q8 closed: … sqlite=7`, and all ten agent
    tests pass on that runtime. What remains is repeating the same probe on the
    phone for the record, which needs `adb`.
 

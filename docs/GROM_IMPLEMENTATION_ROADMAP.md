@@ -1510,3 +1510,14 @@ Unchanged from §15.4: **T-12/T-13** first, because T-11 has no candidate source
 a stable address needs the paid tier or the operator's own VPS; UDP is not
 reachable through a session channel; rate limiting is per tunnel because the
 forward's source is loopback; and **B2** is still the measurement that matters.
+
+### 16.5 The release that had to be fixed to exist (D140)
+
+The first `v0.36.0` tag run failed before it built anything: the Termux pool now
+answers 404 for `nodejs-lts_24.22.3_aarch64.deb`, so
+"Assemble and verify the arm64 runtime" could not fetch the pinned runtime.
+**Nothing was published** — no release object was created and `releases/latest`
+still answered `v0.35.0`. The pin moved to `24.23.0` (same sonames, same
+measured V8/ABI/SQLite, re-verified by execution), the tag was moved once to the
+commit carrying that fix, and only then did the release run. A tag whose release
+exists is never moved.

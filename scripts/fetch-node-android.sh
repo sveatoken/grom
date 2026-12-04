@@ -46,11 +46,17 @@ AGENT_SCRIPT="agent/grom-agent.js"
 # Termux keeps only the current pool file, so a pinned version can 404 the day
 # upstream rebuilds. When that happens the pin is moved forward deliberately and
 # the assembled runtime is diffed before it ships — never a floating version.
+# nodejs-lts 24.22.3 -> 24.23.0 (2026-12): upstream removed the 24.22.3 pool
+# file, so the v0.36.0 release run 404'd at "Assemble and verify the arm64
+# runtime". The new deb needs the same sonames as the libraries pinned below
+# (`readelf -d` on its `node`: libz.so.1, libcares.so, libsqlite3.so,
+# libcrypto.so.3, libssl.so.3, libicui18n.so.79, libicuuc.so.79,
+# libc++_shared.so), so no other pin moves.
 # libsqlite 3.54.1-1 -> -2 (2026-11): upstream dropped a misnamed
 # `libsqlite3.54.1.so`; `libsqlite3.so.3.54.1` is byte-identical between the
 # two, so the shipped runtime does not change.
 PACKAGES=(
-  "nodejs-lts_24.22.3_aarch64.deb|pool/main/n/nodejs-lts/nodejs-lts_24.22.3_aarch64.deb|80edcc73db025db0baa09be27e3d65a16e6f2a72ab925f1873a1b808ab857c28"
+  "nodejs-lts_24.23.0_aarch64.deb|pool/main/n/nodejs-lts/nodejs-lts_24.23.0_aarch64.deb|28e23c835d723a70b75cfd3d530b4e4231c0e53c6d2ffa6426f77d0d9cb19b64"
   "libc++_30_aarch64.deb|pool/main/libc/libc++/libc++_30_aarch64.deb|53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca"
   "openssl_1:3.6.5_aarch64.deb|pool/main/o/openssl/openssl_1:3.6.5_aarch64.deb|a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b"
   "c-ares_1.34.9_aarch64.deb|pool/main/c/c-ares/c-ares_1.34.9_aarch64.deb|623d84855e176f3f2a415d24c0e1d2f529356f4b5439bb3313e6d7ff0da4585c"
@@ -59,7 +65,7 @@ PACKAGES=(
   "zlib_1.4_aarch64.deb|pool/main/z/zlib/zlib_1.4_aarch64.deb|e3027565ae50bcd8ba5113c988b589754ae192c9cc3e6afbe3e4ed7c06b2598e"
 )
 REPO_URL="${REPO_URL:-https://packages.termux.dev/apt/termux-main}"
-NODE_VERSION="24.22.3"
+NODE_VERSION="24.23.0"
 
 say()  { printf '%s\n' "$*"; }
 ok()   { printf '  ok    %s\n' "$*"; }

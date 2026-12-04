@@ -42,7 +42,7 @@ any extra operator step.
 | Item | State |
 |---|---|
 | `libnode.so` for arm64 | **closed** — produced by `scripts/fetch-node-android.sh`, verified by execution, bundled into release APKs |
-| Q8: `node:sqlite` on arm64 | **closed** — works on bionic Node 24.22.3; `--verify` runs a real SQLite round trip |
+| Q8: `node:sqlite` on arm64 | **closed** — works on bionic Node 24.23.0; `--verify` runs a real SQLite round trip |
 | Nothing has run on a physical device | **open** — no `adb` in the build environment; boot receiver, vendor task-killers and battery policy are unverified on hardware |
 | Production signing key | **open** — releases use the committed test key (D4) and say so |
 

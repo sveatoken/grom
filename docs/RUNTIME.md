@@ -79,15 +79,20 @@ unverified on hardware.
 
 ### Q8 — `node:sqlite`, closed
 
-Measured on the assembled runtime (`Node v24.22.3`, bionic aarch64), executed
+Measured on the assembled runtime (`Node v24.23.0`, bionic aarch64), executed
 through `/system/bin/linker64`:
 
 ```
 $ scripts/fetch-node-android.sh --verify
-  ok    executes through /system/bin/linker64: v24.22.3
-  ok    Q8 closed: Q8 v24.22.3 sqlite=7
-  ok    agent test suite: # pass 10
+  ok    executes through /system/bin/linker64: v24.23.0
+  ok    Q8 closed: Q8 v24.23.0 sqlite=7
+  ok    agent test suite: pass 10  fail 0
 ```
+
+The pin moved from 24.22.3 to 24.23.0 in 0.36.0 because upstream removed the
+24.22.3 pool file (D140). Re-measured on the new runtime: V8
+13.6.233.17-node.66, `modules` ABI 137, `node:sqlite` 3.54.1 — the values below
+are unchanged.
 
 Earlier evidence on host builds: Node v24.19.0 and v22.14.0 both expose the
 module without a flag (22 emits an `ExperimentalWarning`; some older 22.x need

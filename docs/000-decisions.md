@@ -279,7 +279,7 @@ assembled by `scripts/fetch-node-android.sh` rather than copied by hand.
 
 ## D35 — The runtime is pinned, vendored and verified by execution
 **ACCEPTED.** `scripts/fetch-node-android.sh` assembles the arm64 runtime from
-pinned bionic packages (Node v24.22.3 LTS and its libraries), checks a SHA-256
+pinned bionic packages (Node v24.23.0 LTS and its libraries), checks a SHA-256
 for every archive, and treats the build as successful only after the binary
 **runs** — version, a `node:sqlite` round trip (Q8), and the agent suite.
 
@@ -1607,7 +1607,7 @@ keep reading a provider for a caller that is gone.
 ## D98 — the agent's argv carries no engine switch, and `--verify` runs it
 **ACCEPTED.** The launcher used to pass `--experimental-default-type=commonjs`
 before the script. That was correct for the runtime it was written against and
-wrong for the runtime this project pins: Node v24.22.3 answers `bad option`,
+wrong for the runtime this project pins: Node v24.23.0 answers `bad option`,
 exits before printing `GROM_AGENT_READY`, and the server then looks installed and
 dead — the worst failure shape this project has, because every other check still
 passes. The agent is CommonJS and every pinned Node LTS loads it that way without
@@ -3456,3 +3456,34 @@ those boundaries.
 
 *Added by this audit:* seven test cases (1615 → 1622), so 1AC plus the audit is
 66 cases since `v0.34.0` (1556 → 1622), and check 157 in `tools/test-policy`.
+
+## D140 — The runtime pin moved to 24.23.0 because upstream deleted 24.22.3
+
+**ACCEPTED.** `scripts/fetch-node-android.sh` pinned
+`nodejs-lts_24.22.3_aarch64.deb` by URL and SHA-256 (D35). On the first
+`v0.36.0` tag run the Termux pool answered **404** for that file: upstream keeps
+only the current `nodejs-lts` build, so the release workflow failed at
+"Assemble and verify the arm64 runtime" and **nothing was published** — no
+release object existed afterwards, and `releases/latest` still answered
+`v0.35.0`.
+
+The pin therefore moved to `nodejs-lts_24.23.0_aarch64.deb`
+(`28e23c835d723a70b75cfd3d530b4e4231c0e53c6d2ffa6426f77d0d9cb19b64`). The
+dependencies did not move: `readelf -d` on the new `node` requires the same
+sonames the already-pinned libraries provide (`libz.so.1`, `libcares.so`,
+`libsqlite3.so`, `libcrypto.so.3`, `libssl.so.3`, `libicui18n.so.79`,
+`libicuuc.so.79`, `libc++_shared.so`).
+
+Re-verified by execution, not by assumption:
+
+- `scripts/fetch-node-android.sh --all` → `--verify`: `v24.23.0`, `sqlite=7`,
+  agent suite `pass 10  fail 0`, ELF aarch64/bionic, 10 co-located libraries.
+- The measured versions the docs name are unchanged: V8
+  `13.6.233.17-node.66`, `modules` ABI `137`, `node:sqlite` `3.54.1`.
+- The rejected switch is still rejected: `--experimental-default-type=commonjs`
+  → `bad option`, exit 9 (D98 stays true, with the version updated).
+
+**The tag was moved, deliberately and once.** `v0.36.0` published nothing, so no
+consumer ever saw the first tag. It now points at the commit that carries this
+fix. This is not a licence to re-tag published versions: a tag whose release
+exists is never moved.

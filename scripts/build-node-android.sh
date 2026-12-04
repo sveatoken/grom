@@ -31,7 +31,7 @@ JNI_DIR="${JNI_DIR:-$REPO/app/src/main/jniLibs/arm64-v8a}"
 # Legacy operator path: a binary dropped into assets is copied to files/node on
 # first start. Keep it working, but jniLibs is the supported location.
 ASSET_DIR="${ASSET_DIR:-$REPO/app/src/main/assets/node}"
-NODE_VERSION="${NODE_VERSION:-24.22.3}"   # verified on bionic/arm64 with node:sqlite
+NODE_VERSION="${NODE_VERSION:-24.23.0}"   # verified on bionic/arm64 with node:sqlite
 OUT_DIR="${OUT_DIR:-$REPO/node-out}"
 BINARY_NAME="libnode.so"
 SCRIPT_NAME="grom-agent.js"
