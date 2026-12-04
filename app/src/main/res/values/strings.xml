@@ -409,6 +409,8 @@
     <string name="ssh_err_forward">The server refused the remote forward port. Is it already in use?</string>
     <string name="ssh_err_data_plane">The public API is off, so there is nothing to forward to. Use Test connection first.</string>
     <string name="ssh_err_credential">No credential is stored for this server. Edit it and add a password or a key.</string>
+    <!-- %1$s is the reason the call itself failed, never a secret. -->
+    <string name="ssh_err_call">The server did not answer the check: %1$s</string>
     <plurals name="ssh_err_too_many">
         <item quantity="one">%1$d tunnel is already connected. Disconnect it first.</item>
         <item quantity="other">%1$d tunnels are already connected. Disconnect one first.</item>

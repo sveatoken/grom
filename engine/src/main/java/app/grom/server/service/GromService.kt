@@ -437,7 +437,15 @@ class GromService : Service() {
 
         override fun sshConnect(id: String?, trustFingerprint: String?): String {
             requireSameSigner()
-            return runtime.sshConnectJson(id.orEmpty(), trustFingerprint)
+            // An API refusal thrown over Binder reaches the UI as a dead call:
+            // the reply is null, and the screen can only say "failed". The
+            // sibling methods already turn that into a code the operator can
+            // read, and a connect is the last place that should be silent.
+            return try {
+                runtime.sshConnectJson(id.orEmpty(), trustFingerprint)
+            } catch (failure: ApiException) {
+                throw IllegalStateException("GROM_E_${failure.code}: ${failure.message}")
+            }
         }
 
         override fun sshDisconnect(id: String?) {
@@ -454,7 +462,11 @@ class GromService : Service() {
 
         override fun sshVerify(id: String?, trustFingerprint: String?): String {
             requireSameSigner()
-            return runtime.sshVerifyJson(id.orEmpty(), trustFingerprint)
+            return try {
+                runtime.sshVerifyJson(id.orEmpty(), trustFingerprint)
+            } catch (failure: ApiException) {
+                throw IllegalStateException("GROM_E_${failure.code}: ${failure.message}")
+            }
         }
 
         override fun sshSetActiveJson(id: String?): String {

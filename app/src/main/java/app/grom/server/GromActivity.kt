@@ -4370,13 +4370,17 @@ class GromActivity : Activity() {
         }
         toast(getString(if (verify) R.string.ssh_testing else R.string.ssh_connecting))
         Thread({
+            // A thrown call used to vanish into `getOrNull()`, and the operator
+            // was told "SSH: failed" with the reason discarded. The exception is
+            // kept here so the sentence can name it.
+            val thrown = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
             val raw = runCatching {
                 if (verify) {
                     server.sshVerify(id, trustFingerprint)
                 } else {
                     server.sshConnect(id, trustFingerprint)
                 }
-            }.getOrNull()
+            }.onFailure { thrown.set(it) }.getOrNull()
             val parsed = raw?.let { JsonParser.parseObjectOrNull(it) }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -4419,14 +4423,34 @@ class GromActivity : Activity() {
                         val offered = (parsed?.get("authMethods") as? List<*>)
                             ?.filterIsInstance<String>()
                             ?: emptyList()
+                        val failure = thrown.get()
                         toast(
-                            sshErrorText(parsed?.get("code") as? String, offered)
+                            if (parsed == null && failure != null) {
+                                sshCallFailureText(failure)
+                            } else {
+                                sshErrorText(parsed?.get("code") as? String, offered)
+                            }
                         )
                         refreshNow()
                     }
                 }
             }
         }, if (verify) "grom-ssh-verify" else "grom-ssh-connect").start()
+    }
+
+    /**
+     * A call that never produced a reply at all.
+     *
+     * "SSH: failed" is what the operator saw when the Binder call threw: the
+     * reason was dropped on the floor. The message names what came back, so the
+     * next report is a diagnosis instead of a shrug (D141). Nothing secret is
+     * in it — an exception from this path carries a code, a stage or a socket
+     * error, never a credential.
+     */
+    private fun sshCallFailureText(failure: Throwable): String {
+        val detail = failure.message?.takeIf { it.isNotBlank() }
+            ?: failure.javaClass.simpleName
+        return getString(R.string.ssh_err_call, detail)
     }
 
     /**

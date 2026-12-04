@@ -377,6 +377,15 @@ class SshTunnelManager(
         // by MINA (D137).
         val remoteHost = target.remoteBindHost()
 
+        // The Ed25519 provider has to be registered before the client is built,
+        // not only when a key is generated or parsed. MINA needs it to verify an
+        // `ssh-ed25519` host key, which OpenSSH 8.8+ offers by default on a
+        // stock Ubuntu/Debian install. Until now the provider was registered as
+        // a side effect of the key-authentication path only, so a password
+        // target against a modern server could fail the handshake for a reason
+        // that had nothing to do with the password (D141). Idempotent, and
+        // harmless where the platform already supports EdDSA.
+        SshKeys.ensureProvider()
         val client = SshClient.setUpDefaultClient()
         // Record what the server says it will accept, so a rejected password can
         // be told apart from a server that does not accept passwords at all

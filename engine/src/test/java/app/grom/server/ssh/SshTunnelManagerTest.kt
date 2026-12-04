@@ -22,6 +22,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.security.Security
+import net.i2p.crypto.eddsa.EdDSASecurityProvider
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.InetAddress
@@ -849,6 +851,50 @@ class SshTunnelManagerTest {
             runCatching { edge.stop(true) }
         }
     }
+
+    /**
+     * The provider has to be registered by the session itself, not only by the
+     * key-authentication path (D141). A stock OpenSSH server offers an
+     * `ssh-ed25519` host key, and verifying it needs the EdDSA provider; a
+     * password target never touched the key code, so the check could fail with
+     * a handshake error that looked like a network fault.
+     *
+     * The pin is learned first, then the provider is removed, so this measures
+     * the registration made by the session under test and not the one made by
+     * whichever test ran before it.
+     */
+    @Test
+    fun `a password check registers the Ed25519 provider by itself`() {
+        val store = newStore()
+        val saved = store.upsert(
+            SshTargetDraft(
+                label = "test vps",
+                host = "127.0.0.1",
+                port = sshPort,
+                username = "grom",
+                auth = SshAuth.PASSWORD,
+                password = "s3cret-pass",
+                remoteForwardPort = freePort()
+            )
+        )
+        val manager = manager(store)
+        val first = manager.verify(saved.id)
+        assertTrue("expected host key confirmation, got $first", first is SshTunnelManager.Result.HostKeyUnverified)
+        val fingerprint = (first as SshTunnelManager.Result.HostKeyUnverified).fingerprint
+
+        Security.removeProvider(EdDSASecurityProvider.PROVIDER_NAME)
+        assertTrue(
+            "the provider has to start absent for this to mean anything",
+            Security.getProvider(EdDSASecurityProvider.PROVIDER_NAME) == null
+        )
+        val result = manager.verify(saved.id, trustHostKey = fingerprint)
+        assertTrue("expected verified, got $result", result is SshTunnelManager.Result.Verified)
+        assertTrue(
+            "the session has to register EdDSA, or an ed25519 host key cannot be checked",
+            Security.getProvider(EdDSASecurityProvider.PROVIDER_NAME) != null
+        )
+    }
+
 }
 class SshForwardingPolicyTest {
 
