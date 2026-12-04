@@ -99,6 +99,7 @@
     <string name="dialog_bearer_none">No app keys. A key is a bearer token: an app that can only send one is given this instead of a password or a signing key.</string>
     <string name="dialog_bearer_create">Create key</string>
     <string name="dialog_bearer_remove">Remove all keys</string>
+    <string name="dialog_bearer_password_only">Password-only mode is selected: this key will not be accepted until the auth mode is Key or Both.</string>
     <string name="dialog_bearer_secret_title">API key (copy now)</string>
     <string name="dialog_bearer_secret_body">Send it as:\n\nAuthorization: Bearer %1$s\n\nKey id: %2$s\n\nOnly a hash is stored on this phone. It cannot be shown again.</string>
     <string name="dialog_bearer_copy">Copy key</string>

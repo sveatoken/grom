@@ -350,6 +350,19 @@ class SshTargetStoreTest {
     }
 
     @Test
+    fun `an explicit clear wins over a token in the same draft`() {
+        // "Remove it" is the stronger instruction: re-sealing a token that
+        // arrived beside `clearToken` would silently undo the request.
+        val store = store()
+        val saved = store.upsert(edgeDraft(token = "tok-abc-123"))
+        val cleared = store.upsert(
+            edgeDraft(id = saved.id, token = "tok-other").copy(clearToken = true)
+        )
+        assertFalse(cleared.hasToken())
+        assertNull(store.openToken(cleared))
+    }
+
+    @Test
     fun `an edge target refuses a fixed forward port`() {
         val store = store()
         val failure = runCatching {

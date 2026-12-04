@@ -121,6 +121,17 @@ class PublicUrlTest {
     }
 
     @Test
+    fun `a lifetime that would overflow is refused, never returned negative`() {
+        // `value * factor` wraps to a negative number for these, and a negative
+        // product slips past a plain `> MAX` check. The answer has to be null:
+        // a lifetime the parser cannot represent must never be reported as one
+        // the edge "stated".
+        assertNull(PublicUrl.lifetimeMs(listOf("expire in 9223372036854775807 minutes")))
+        assertNull(PublicUrl.lifetimeMs(listOf("expire in 9223372036854775807 days")))
+        assertNull(PublicUrl.lifetimeMs(listOf("expire in 100000000000000000 hours")))
+    }
+
+    @Test
     fun `a scheme without a host is not an address`() {
         assertEquals(emptyList<String>(), PublicUrl.extract("https://"))
         assertEquals(emptyList<String>(), PublicUrl.extract("https:///path"))
@@ -132,6 +143,17 @@ class PublicUrlTest {
         assertTrue(PublicUrl.isSecure("https://a.example"))
         assertFalse(PublicUrl.isSecure("http://a.example"))
         assertFalse(PublicUrl.isSecure(null))
+    }
+
+    @Test
+    fun `the scheme is matched regardless of case`() {
+        // The URL pattern is case-insensitive, so a banner that prints the
+        // scheme in capitals must still rank as HTTPS and not be demoted to
+        // "anything else" (which would leave it out of `preferred`).
+        val found = PublicUrl.read(listOf("HTTP://a.example", "HTTPS://b.example"))
+        assertEquals("HTTPS://b.example", found.preferred)
+        assertEquals(listOf("HTTPS://b.example", "HTTP://a.example"), found.urls)
+        assertTrue(PublicUrl.isSecure("HTTPS://a.example"))
     }
 
     @Test

@@ -34,6 +34,9 @@ object SshKeys {
     const val KEY_TYPE: String = "ssh-ed25519"
     const val DEFAULT_COMMENT: String = "grom@android"
 
+    /** Reported when a key cannot be fingerprinted; never a usable pin. */
+    const val UNAVAILABLE_FINGERPRINT: String = "SHA256:unavailable"
+
     private const val MAGIC = "openssh-key-v1\u0000"
     private const val PRIVATE_BEGIN = "-----BEGIN OPENSSH PRIVATE KEY-----"
     private const val PRIVATE_END = "-----END OPENSSH PRIVATE KEY-----"
@@ -109,8 +112,10 @@ object SshKeys {
     fun fingerprint(publicKey: PublicKey): String = try {
         KeyUtils.getFingerPrint(publicKey)
     } catch (_: Exception) {
-        // A key that cannot be fingerprinted must never match a pin.
-        "SHA256:unavailable"
+        // A key that cannot be fingerprinted must never match a pin — and it
+        // must never be *stored* as one either, which is why the fallback is a
+        // named constant the bridge can recognise and refuse to pin.
+        UNAVAILABLE_FINGERPRINT
     }
 
     /** True when the text looks like a private key Grom could try to load. */

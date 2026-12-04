@@ -5,6 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * The renewal schedule (D137).
@@ -110,5 +112,41 @@ class BannerCaptureTest {
         // Three bytes of a two-byte character: the first character is complete
         // and the rest is dropped. What matters is that nothing throws.
         assertTrue(capture.text().length <= 3)
+    }
+
+    /**
+     * The capture is the channel's stdout *and* stderr, and SSH pumps those on
+     * two threads. Unsynchronised, two bulk appends interleave inside the
+     * builder — a line comes out as `ABAB…` instead of all `A` or all `B`, and
+     * the address the edge printed is gone.
+     *
+     * Each payload is one `write` call, so the only thing that may separate them
+     * is the monitor: with it, every line is a whole payload.
+     */
+    @Test
+    fun `two pump threads never interleave a line`() {
+        val capture = BannerCapture(1 shl 20)
+        val payloads = listOf("A".repeat(50_000) + "\n", "B".repeat(50_000) + "\n")
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(payloads.size)
+        for (payload in payloads) {
+            Thread {
+                start.await()
+                capture.write(payload.toByteArray())
+                done.countDown()
+            }.also { it.isDaemon = true }.start()
+        }
+        start.countDown()
+        assertTrue("both pumps must finish", done.await(20, TimeUnit.SECONDS))
+
+        for (line in capture.lines()) {
+            if (line.isEmpty()) continue
+            assertTrue(
+                "a line was torn across two pumps: ${line.take(24)}…",
+                line.all { it == 'A' } || line.all { it == 'B' }
+            )
+        }
+        // Nothing lost and nothing duplicated either.
+        assertEquals(100_002, capture.text().length)
     }
 }

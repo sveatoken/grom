@@ -399,6 +399,66 @@ class ReleaseStoreTest {
         )
     }
 
+    /**
+     * The release metadata is rewritten (`proven = true`) before the pointers,
+     * so the failure at the last pointer has to put the claim back. A version
+     * that never became current but reads as proven is the one piece of
+     * evidence a failed deploy relies on.
+     *
+     * The failure is induced honestly: `writePointer` writes `current.tmp`
+     * first, and a directory with that name makes that write fail while every
+     * other step still works.
+     */
+    @Test
+    fun `a failed current write restores the pointer and the unproven claim`() {
+        val app = layout(root())
+        writeApp(app, "one")
+        ReleaseStore.create(app, "1.0.0", 1_000L)
+        writeApp(app, "two")
+        ReleaseStore.create(app, "2.0.0", 2_000L)
+
+        val staging = ReleaseStore.stagingDir(app, "3.0.0")
+        assertTrue(staging.mkdirs())
+        File(staging, "version.txt").writeText("three")
+        ok(ReleaseStore.promote(app, "3.0.0", 3_000L))
+        assertTrue(File(app.home, "current.tmp").mkdirs())
+
+        val result = ReleaseStore.publish(app, "3.0.0", 3_000L)
+
+        assertEquals(ReleaseStore.Codes.POINTER_FAILED, code(result))
+        val pointers = ReleaseStore.pointers(app)
+        assertEquals("the release that was live stays current", "2.0.0", pointers.current)
+        assertEquals("the previous pointer is restored", "1.0.0", pointers.previous)
+        assertFalse(
+            "a version that never became current must not claim proven",
+            ReleaseStore.releases(app).first { it.version == "3.0.0" }.proven
+        )
+    }
+
+    /**
+     * A rollback writes `previous` before `current`. When the last write fails,
+     * `install` has already replaced `app/`; the undo has to put both the
+     * pointer and the running code back, or the launcher runs a release the
+     * store does not name.
+     */
+    @Test
+    fun `a failed rollback pointer puts the pointer and the code back`() {
+        val app = layout(root())
+        writeApp(app, "one")
+        ReleaseStore.create(app, "1.0.0", 1_000L)
+        writeApp(app, "two")
+        ReleaseStore.create(app, "2.0.0", 2_000L)
+        assertTrue(File(app.home, "current.tmp").mkdirs())
+
+        val result = ReleaseStore.rollback(app, 3_000L)
+
+        assertEquals(ReleaseStore.Codes.POINTER_FAILED, code(result))
+        val pointers = ReleaseStore.pointers(app)
+        assertEquals("2.0.0", pointers.current)
+        assertEquals("1.0.0", pointers.previous)
+        assertEquals("the code current names is back in app/", "two", marker(app))
+    }
+
     @Test
     fun `publish refuses a release that was never promoted`() {
         val app = layout(root())

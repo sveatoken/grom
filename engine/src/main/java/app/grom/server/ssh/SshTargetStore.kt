@@ -162,9 +162,14 @@ class SshTargetStore(
         }
 
         // The token is sealed on the write path, so a clear-text token cannot
-        // reach the file even if a caller passes one.
-        draft.token?.trim()?.takeIf { it.isNotEmpty() }?.let { typed ->
-            tokenSealed = secretBox.seal(typed)
+        // reach the file even if a caller passes one. An explicit `clearToken`
+        // wins over a token in the same draft: "remove it" is the stronger
+        // instruction, and silently re-adding it would undo the operator's
+        // request in the same call that carried it.
+        if (!draft.clearToken) {
+            draft.token?.trim()?.takeIf { it.isNotEmpty() }?.let { typed ->
+                tokenSealed = secretBox.seal(typed)
+            }
         }
 
         val saved = SshTarget(

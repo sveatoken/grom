@@ -60,18 +60,23 @@ internal class TunnelSession(
      * traffic.
      */
     fun openAndRead(): PublicUrl.Found {
-        val opened = try {
-            session.createShellChannel().also { created ->
-                // Both streams are captured: an edge may write the greeting to
-                // either, and the reference implementation reads both.
-                created.setOut(capture)
-                created.setErr(capture)
-                created.open().verify(OPEN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            }
+        // A channel exists as soon as it is created, not only after `open`
+        // succeeds. If the open or the verify throws, the half-built channel is
+        // closed here: leaving it registered on the session would leak one
+        // channel per failed attempt for as long as the session lives.
+        var created: ChannelShell? = null
+        try {
+            created = session.createShellChannel()
+            // Both streams are captured: an edge may write the greeting to
+            // either, and the reference implementation reads both.
+            created.setOut(capture)
+            created.setErr(capture)
+            created.open().verify(OPEN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            channel = created
         } catch (_: Throwable) {
+            created?.let { runCatching { it.close(false) } }
             return PublicUrl.read(capture.lines())
         }
-        channel = opened
 
         return awaitUrl(
             read = { capture.lines() },
@@ -147,21 +152,32 @@ internal class BannerCapture(private val maxBytes: Int) : OutputStream() {
     private val builder = StringBuilder()
     private var stored = 0
 
+    // SSH pumps the channel's stdout and stderr on separate threads, and both
+    // are pointed at this one capture, so these writes race by construction.
+    // `builder` and `stored` are only ever touched under this monitor, which is
+    // the same one [lines] and [text] take.
+    @Synchronized
     override fun write(value: Int) {
+        appendByte(value)
+    }
+
+    @Synchronized
+    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+        val end = offset + length
+        var index = offset
+        while (index < end) {
+            appendByte(bytes[index].toInt() and 0xff)
+            index++
+        }
+    }
+
+    /** Caller holds the monitor. Split out so the bulk write takes it once. */
+    private fun appendByte(value: Int) {
         if (stored >= maxBytes) return
         stored++
         val char = value.toChar()
         // A CR is line noise on top of the LF that follows it.
         if (char != '\r') builder.append(char)
-    }
-
-    override fun write(bytes: ByteArray, offset: Int, length: Int) {
-        val end = offset + length
-        var index = offset
-        while (index < end) {
-            write(bytes[index].toInt() and 0xff)
-            index++
-        }
     }
 
     /** The captured text, split into lines, at the moment of the call. */

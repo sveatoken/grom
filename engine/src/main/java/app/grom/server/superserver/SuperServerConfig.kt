@@ -528,9 +528,11 @@ data class SuperServerConfig(
         }
 
         /**
-         * Bearer keys are parsed as written. A malformed scope list is kept (it
-         * becomes an empty set), so `validate` reports `BAD_BEARER_SCOPE`
-         * instead of the key disappearing from the file without a word.
+         * Bearer keys are parsed as written. An unknown scope name is kept, not
+         * dropped, so `decodedScopes()` returns null and `validate` reports
+         * `BAD_BEARER_SCOPE` instead of the key silently losing a permission.
+         * A key with no `scopes` field at all becomes an empty set: a valid key
+         * that grants nothing, which is what the file says.
          */
         private fun parseBearerKeys(raw: Any?): List<BearerKeyConfig> {
             val list = raw as? List<*> ?: return emptyList()

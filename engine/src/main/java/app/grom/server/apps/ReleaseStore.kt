@@ -265,10 +265,13 @@ object ReleaseStore {
     /**
      * Records what is currently in `app/` as release [version].
      *
-     * This is the operation a successful deploy (T-11) finishes with: the code
-     * that is installed is copied under a version, and the two pointer files
-     * move. The snapshot is a **copy**, not a move, so a program that is running
-     * keeps its files.
+     * This is the operator-driven snapshot (`AndroidAppManager.createRelease`):
+     * the code that is installed is copied under a version, and the two pointer
+     * files move. The snapshot is a **copy**, not a move, so a program that is
+     * running keeps its files.
+     *
+     * The deploy transaction (T-11) does **not** use this method: its candidate
+     * is a staging tree, and it ends with [promote] followed by [publish].
      *
      * The caller stops the program first when it can (the manager does); a copy
      * of a directory being written is a torn snapshot, and this method cannot
@@ -397,6 +400,11 @@ object ReleaseStore {
         val measured = scan(target)
         measured.problem?.let { return Result.Refused(it) }
 
+        // The metadata is rewritten before the pointers, so a failure at the
+        // `current` write must put back what the release had before. Otherwise
+        // a version that never became current would be left claiming
+        // `proven = true`, which is the evidence the failed deploy relies on.
+        val beforeMeta = readMeta(metaFile(layout, version))
         if (!writeMeta(layout, version, proven = true, nowMs = nowMs, measured = measured)) {
             return Result.Refused(Codes.METADATA_FAILED)
         }
@@ -405,8 +413,16 @@ object ReleaseStore {
         }
         if (!writePointer(currentFile(layout), version)) {
             // Best effort: the release that is still live must stay the one
-            // `previous` would have gone back to.
+            // `previous` would have gone back to, and the version that never
+            // became current must not keep a `proven` claim.
             writePointer(previousFile(layout), before.previous)
+            writeMeta(
+                layout,
+                version,
+                proven = beforeMeta?.proven == true,
+                nowMs = beforeMeta?.createdAtMs ?: nowMs,
+                measured = measured
+            )
             return Result.Refused(Codes.POINTER_FAILED)
         }
 
@@ -537,9 +553,14 @@ object ReleaseStore {
      * Order matters and is deliberate: the release is materialised into `app/`
      * first, then `previous` is written, then `current` last. If the process
      * dies between the last two writes, `app/` already holds the rolled-back
-     * code — which is what the operator asked for — while the pointers still
-     * name the old order. Running `rollback` again then finishes the job
-     * instead of undoing it.
+     * code — which is what the operator asked for — while both pointers still
+     * name the old order. Running `rollback` again then answers
+     * `NOTHING_TO_ROLL_BACK` (the two pointers are equal); [activate] with
+     * the release that `app/` now holds completes the move, because the release
+     * directory still exists. A write failure at the same point is undone the
+     * other way: `previous` is put back and `app/` is re-installed from what
+     * `current` names, so a refused rollback does not leave the launcher running
+     * a release the store does not name.
      */
     fun rollback(
         layout: AppLayout,
@@ -647,6 +668,13 @@ object ReleaseStore {
             return Result.Refused(Codes.POINTER_FAILED)
         }
         if (!writePointer(currentFile(layout), target)) {
+            // A half-written swap must not claim a rollback that did not
+            // happen: put `previous` back, and put the code `current` still
+            // names back into `app/` (install already replaced it). Otherwise a
+            // refused rollback would leave the launcher running a release the
+            // store does not name.
+            writePointer(previousFile(layout), pointers.previous)
+            pointers.current?.let { install(layout, it, keepPrevious = false) }
             return Result.Refused(Codes.POINTER_FAILED)
         }
 
@@ -727,8 +755,15 @@ object ReleaseStore {
         val temp = File(file.absolutePath + ".tmp")
         return runCatching {
             temp.writeText(version + "\n")
-            if (file.exists()) file.delete()
-            temp.renameTo(file)
+            // Rename over the existing pointer. On the filesystems Grom runs on
+            // this is atomic; deleting the target first would leave a window in
+            // which the pointer does not exist at all, which is exactly the
+            // state a crash at the wrong moment must not be able to produce.
+            if (!temp.renameTo(file)) {
+                temp.copyTo(file, overwrite = true)
+                temp.delete()
+            }
+            true
         }.getOrDefault(false)
     }
 
@@ -761,8 +796,12 @@ object ReleaseStore {
         return runCatching {
             file.parentFile?.mkdirs()
             temp.writeText(Json.encode(doc))
-            if (file.exists()) file.delete()
-            temp.renameTo(file)
+            // Same reason as [writePointer]: rename over, never delete first.
+            if (!temp.renameTo(file)) {
+                temp.copyTo(file, overwrite = true)
+                temp.delete()
+            }
+            true
         }.getOrDefault(false)
     }
 

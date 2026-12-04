@@ -55,27 +55,6 @@ class SshTunnelManager(
         FAILED("failed")
     }
 
-    /** A snapshot of one target, for the UI or for the authenticated status. */
-    data class TunnelInfo(
-        val id: String,
-        val label: String,
-        val host: String,
-        val port: Int,
-        val username: String,
-        val forwardPort: Int,
-        val state: State,
-        val sinceMs: Long,
-        val lastError: String?,
-        val hostKeySha256: String?,
-        val provider: SshProvider = SshProvider.VPS,
-        /** The address the edge issued, or null while there is none (D137). */
-        val publicUrl: String? = null,
-        /** When that address stops working, measured from the edge's own words. */
-        val expiresAtMs: Long? = null,
-        /** The remote port the edge assigned; 0 when nothing was assigned. */
-        val assignedPort: Int = 0
-    )
-
     /**
      * Where an attempt stopped (D105).
      *
@@ -346,7 +325,11 @@ class SshTunnelManager(
                 "no usable credential is stored for this target"
             )
         }
-        if (target.auth == SshAuth.KEY && !SshKeys.isSupported()) {
+        // An edge authenticates with its token in the user name and a placeholder
+        // password; it never uses the Ed25519 key path, so a build without an
+        // Ed25519 provider can still run an edge target. The stored `auth` field
+        // of an edge is not a credential (D137).
+        if (!target.isPublicTunnel() && target.auth == SshAuth.KEY && !SshKeys.isSupported()) {
             return Result.Failed(
                 "SSH_UNAVAILABLE",
                 "this build has no Ed25519 provider; key authentication cannot be used"
@@ -410,8 +393,8 @@ class SshTunnelManager(
         // server reach any port on the phone. This policy allows exactly one
         // destination: the local endpoint we asked to expose (D58, D111). A null
         // local endpoint matches nothing, which is what a verify without a data
-        // plane wants. The remote half is read lazily so an assigned port can be
-        // matched after the server answers.
+        // plane wants. MINA hands the filter the local destination even when the
+        // remote port was assigned (D137), so no remote value is part of it.
         client.forwardingFilter = SshForwardingPolicy(local)
         client.serverKeyVerifier = ServerKeyVerifier { _, _, key: PublicKey ->
             val fingerprint = SshKeys.fingerprint(key)
@@ -524,10 +507,18 @@ class SshTunnelManager(
                 }
             }
 
-            val fingerprint = observed.get() ?: "SHA256:unavailable"
-            val learned = target.hostKeySha256 == null
-            if (learned) {
-                store.pinHostKey(target.id, fingerprint)
+            // A pin is only ever a key that was actually seen. The fallback
+            // string is for the reply when the verifier was somehow never
+            // called; writing it to the store would pin a value no server can
+            // present and lock the target out until the operator cleared it.
+            // `SshKeys.fingerprint` uses the same constant when a key cannot be
+            // fingerprint at all, and that is "not measured" too.
+            val observedFingerprint = observed.get()
+                ?.takeUnless { it == SshKeys.UNAVAILABLE_FINGERPRINT }
+            val fingerprint = observedFingerprint ?: SshKeys.UNAVAILABLE_FINGERPRINT
+            val learned = target.hostKeySha256 == null && observedFingerprint != null
+            if (learned && observedFingerprint != null) {
+                store.pinHostKey(target.id, observedFingerprint)
                 audit("ssh.hostkey.learned", "target=${target.id}")
             }
 
@@ -591,7 +582,13 @@ class SshTunnelManager(
             failures = failures - target.id
             established.addSessionListener(object : SessionListener {
                 override fun sessionClosed(closed: Session) {
-                    val gone = active.remove(target.id) ?: return
+                    // Remove only the entry this session owns. A renewal
+                    // replaces the map entry before it closes the old session;
+                    // a late callback for that old session must not tear down
+                    // the replacement that now carries the same target id.
+                    val gone = active[target.id] ?: return
+                    if (gone.session !== closed) return
+                    if (!active.remove(target.id, gone)) return
                     runCatching { gone.banner?.close() }
                     runCatching { gone.client.stop() }
                     if (!gone.stoppedByOperator) {
@@ -618,22 +615,25 @@ class SshTunnelManager(
         } catch (failure: Throwable) {
             runCatching { session?.close(true) }
             runCatching { client.stop() }
+            // "Unavailable" is not a fingerprint an operator can confirm, so it
+            // is treated as no measurement here too.
             val fingerprint = observed.get()
-            if (fingerprint != null) {
-                val pinned = target.hostKeySha256
-                if (pinned == null && trustHostKey == null) {
-                    audit("ssh.hostkey.unverified", "target=${target.id}")
-                    return Result.HostKeyUnverified(fingerprint)
-                }
-                // The verifier is the only thing allowed to claim a mismatch:
-                // it says a key was compared and differed. Any other failure
-                // after a confirmed handshake is diagnosed by its stage.
-                if (mismatch.get()) {
-                    val code = "HOST_KEY_MISMATCH"
-                    failures = failures + (target.id to (code to clock()))
-                    audit("ssh.hostkey.mismatch", "target=${target.id}")
-                    return Result.HostKeyMismatch(pinned ?: trustHostKey ?: "", fingerprint)
-                }
+                ?.takeUnless { it == SshKeys.UNAVAILABLE_FINGERPRINT }
+            // The verifier is the only thing allowed to claim a mismatch: it
+            // says a key was compared and differed. That verdict does not
+            // depend on the fingerprint being printable.
+            if (mismatch.get()) {
+                val code = "HOST_KEY_MISMATCH"
+                failures = failures + (target.id to (code to clock()))
+                audit("ssh.hostkey.mismatch", "target=${target.id}")
+                return Result.HostKeyMismatch(
+                    target.hostKeySha256 ?: trustHostKey ?: "",
+                    fingerprint ?: SshKeys.UNAVAILABLE_FINGERPRINT
+                )
+            }
+            if (fingerprint != null && target.hostKeySha256 == null && trustHostKey == null) {
+                audit("ssh.hostkey.unverified", "target=${target.id}")
+                return Result.HostKeyUnverified(fingerprint)
             }
             val diagnosis = diagnose(failure, stage.get(), target.auth, authMethods.lastOffered)
             return fail(

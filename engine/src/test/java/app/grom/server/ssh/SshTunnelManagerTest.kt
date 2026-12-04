@@ -738,6 +738,117 @@ class SshTunnelManagerTest {
             runCatching { kbd.stop(true) }
         }
     }
+
+    /**
+     * The whole edge path against an in-process server that behaves like a
+     * public-URL edge: it accepts only the derived `auth+http` user name and the
+     * placeholder password, assigns a port for a `0.0.0.0:0` forward, and prints
+     * an HTTPS address on the session channel. Grom must read that address,
+     * record the assigned port and carry a real byte through the forward.
+     *
+     * The parser, the schedule and the store are tested separately; this is the
+     * one case that proves those pieces are wired to each other and to a live
+     * forward, with the forwarding filter the manager installs.
+     */
+    @Test(timeout = 120_000)
+    fun `an edge target reads its public address and carries a request end to end`() {
+        val edge = org.apache.sshd.server.SshServer.setUpDefaultServer().apply {
+            host = "127.0.0.1"
+            port = 0
+            keyPairProvider = SimpleGeneratorHostKeyProvider(
+                File(temp.root, "edge-hostkey.ser").toPath()
+            )
+            // An edge takes its token in the user name and ignores the password;
+            // what it requires is that one is offered at all.
+            passwordAuthenticator = PasswordAuthenticator { user, pass, _ ->
+                user == "auth+http" && pass == SshTarget.PINGGY_PLACEHOLDER_PASSWORD
+            }
+            forwardingFilter = AcceptAllForwardingFilter.INSTANCE
+            shellFactory = org.apache.sshd.server.shell.ShellFactory { _ ->
+                object : org.apache.sshd.server.command.Command {
+                    private var out: java.io.OutputStream? = null
+                    override fun setInputStream(input: java.io.InputStream?) {}
+                    override fun setOutputStream(output: java.io.OutputStream?) {
+                        out = output
+                    }
+                    override fun setErrorStream(err: java.io.OutputStream?) {}
+                    override fun setExitCallback(callback: org.apache.sshd.server.ExitCallback?) {}
+                    override fun start(
+                        channel: org.apache.sshd.server.channel.ChannelSession?,
+                        env: org.apache.sshd.server.Environment?
+                    ) {
+                        val stream = out ?: return
+                        stream.write(
+                            (
+                                "You are not authenticated.\n" +
+                                    "Your tunnel will expire in 60 minutes.\n" +
+                                    "https://abc123.free.pinggy.net\n"
+                                ).toByteArray()
+                        )
+                        stream.flush()
+                    }
+                    override fun destroy(
+                        channel: org.apache.sshd.server.channel.ChannelSession?
+                    ) = Unit
+                }
+            }
+        }
+        edge.start()
+        try {
+            val store = newStore()
+            val saved = store.upsert(
+                SshTargetDraft(
+                    label = "edge",
+                    host = "127.0.0.1",
+                    port = edge.port,
+                    auth = SshAuth.PASSWORD,
+                    remoteForwardPort = SshTarget.ASSIGNED_PORT,
+                    provider = SshProvider.PINGGY
+                )
+            )
+            val manager = manager(store)
+
+            // First use is still TOFU: the edge's key is confirmed, not assumed.
+            val probe = manager.connect(saved.id, null)
+            assertTrue(
+                "the first use of an unpinned edge must ask for confirmation, got $probe",
+                probe is SshTunnelManager.Result.HostKeyUnverified
+            )
+            val result = manager.connect(
+                saved.id,
+                (probe as SshTunnelManager.Result.HostKeyUnverified).fingerprint
+            )
+            assertTrue("expected connected, got $result", result is SshTunnelManager.Result.Connected)
+            val connected = result as SshTunnelManager.Result.Connected
+            assertEquals("https://abc123.free.pinggy.net", connected.publicUrl)
+            assertTrue("assigned port was ${connected.assignedPort}", connected.assignedPort > 0)
+            assertTrue(
+                "a stated 60-minute lifetime must be recorded, got ${connected.expiresAtMs}",
+                connected.expiresAtMs != null
+            )
+
+            // The projection the row reads carries the same measured values.
+            val row = manager.statusForUi().single { it["id"] == saved.id }
+            assertEquals("https://abc123.free.pinggy.net", row["publicUrl"])
+            assertEquals(connected.assignedPort, (row["assignedPort"] as Number).toInt())
+            assertTrue("the row must carry the expiry too", row["expiresAtMs"] != null)
+
+            // A byte through the edge-assigned port reaches the local target
+            // through the forwarding filter the manager installed.
+            Socket("127.0.0.1", connected.assignedPort).use { socket ->
+                socket.soTimeout = 10_000
+                socket.getOutputStream().write("hello\n".toByteArray())
+                socket.getOutputStream().flush()
+                val reply = socket.getInputStream().bufferedReader().readLine()
+                assertEquals("pong:hello", reply)
+            }
+
+            manager.disconnect(saved.id)
+            assertEquals(SshTunnelManager.State.DISCONNECTED, manager.state(saved.id))
+        } finally {
+            runCatching { edge.stop(true) }
+        }
+    }
 }
 class SshForwardingPolicyTest {
 

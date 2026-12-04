@@ -2857,7 +2857,16 @@ class GromActivity : Activity() {
         persistSuperConfig(superConfig.copy(auth = next))
     }
 
-    private fun persistSuperConfig(updated: SuperServerConfig) {
+    /**
+     * Saves and applies a data-plane configuration.
+     *
+     * Returns true when the file was written. That is deliberately separate
+     * from whether the running server accepted it: a reload failure still
+     * leaves the new configuration on disk for the next start, so a credential
+     * that was just created is real even then — but a failed *save* is not, and
+     * the caller must not show a secret that was never stored.
+     */
+    private fun persistSuperConfig(updated: SuperServerConfig): Boolean {
         val previous = superConfig
         superConfig = updated
         try {
@@ -2866,7 +2875,7 @@ class GromActivity : Activity() {
             superConfig = previous
             toast(getString(R.string.access_reload_failed))
             renderSuper()
-            return
+            return false
         }
         val reloaded = try {
             client.call(false) {
@@ -2880,6 +2889,7 @@ class GromActivity : Activity() {
         toast(getString(if (reloaded) R.string.access_saved else R.string.access_reload_failed))
         handler.postDelayed({ refreshNow() }, 300)
         renderSuper()
+        return true
     }
 
     private fun showPasswordDialog() {
@@ -2931,10 +2941,18 @@ class GromActivity : Activity() {
      * secret is generated here, shown once, and only its digest is saved.
      */
     private fun showBearerKeysDialog() {
-        val summary = if (superConfig.bearerKeys.isEmpty()) {
+        val keys = if (superConfig.bearerKeys.isEmpty()) {
             getString(R.string.dialog_bearer_none)
         } else {
             superConfig.bearerKeys.joinToString("\n") { "${it.keyId}  ${it.label}" }
+        }
+        // A static key is accepted only when the data plane is not in
+        // password-only mode. Saying so here is the difference between "the key
+        // is wrong" and "this key can never be accepted by this configuration".
+        val summary = if (superConfig.auth == AuthMode.PASSWORD) {
+            keys + "\n\n" + getString(R.string.dialog_bearer_password_only)
+        } else {
+            keys
         }
         AlertDialog.Builder(this)
             .setTitle(R.string.dialog_bearer_title)
@@ -2949,7 +2967,12 @@ class GromActivity : Activity() {
 
     private fun createBearerKey() {
         val (record, secret) = BearerKeyConfig.issue("app")
-        persistSuperConfig(superConfig.copy(bearerKeys = superConfig.bearerKeys + record))
+        // Show the secret only after it was actually written: a dialog with a
+        // key that failed to save is a key the operator would copy and never be
+        // able to use, with no way to tell why.
+        if (!persistSuperConfig(superConfig.copy(bearerKeys = superConfig.bearerKeys + record))) {
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle(R.string.dialog_bearer_secret_title)
             .setMessage(getString(R.string.dialog_bearer_secret_body, secret, record.keyId))
@@ -2966,7 +2989,7 @@ class GromActivity : Activity() {
         val keyId = Ed25519.keyId(publicKey)
         val encoded = Base64.getEncoder().encodeToString(publicKey)
         val key = ApiKeyConfig(keyId = keyId, label = "operator", publicKey = encoded)
-        persistSuperConfig(superConfig.copy(keys = superConfig.keys + key))
+        if (!persistSuperConfig(superConfig.copy(keys = superConfig.keys + key))) return
         showSeedDialog(seed, keyId)
     }
 
@@ -3556,8 +3579,15 @@ class GromActivity : Activity() {
                 // `current` run together ("connectedtrue"), so two different
                 // rows could in principle produce one signature and the list
                 // would keep a stale "current" mark.
+                //
+                // The address and its expiry are part of the signature because
+                // a renewal keeps the state `connected` while replacing both:
+                // leaving them out would leave the previous (now dead) address
+                // on screen until something else changed.
                 append('|').append(target["id"]).append(':').append(target["state"])
                     .append(':').append(target["current"] == true)
+                    .append(':').append(target["publicUrl"])
+                    .append(':').append(target["expiresAtMs"])
             }
         }
         if (signature == lastSshSignature) return
@@ -4756,7 +4786,14 @@ class GromActivity : Activity() {
                     privateKeyInput.text.isNotBlank() -> privateKeyInput.text.toString()
                     else -> null
                 }
+                // `configured` is true for an edge because the edge needs no
+                // operator credential. When the operator turns that target back
+                // into a VPS, the stored login credential is a different thing
+                // and there may be none: treating the edge's "configured" as a
+                // kept password let this dialog accept an empty field, and the
+                // store then refused the save after the dialog had closed.
                 val unchangedAuth = existing != null && existingAuth == auth &&
+                    existing["provider"] != "pinggy" &&
                     existing["configured"] == true
                 // An edge needs no credential from the operator: the store
                 // supplies the placeholder password and the token is optional

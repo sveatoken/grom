@@ -51,7 +51,7 @@ object PublicUrl {
         val urls = rank(bounded.flatMap { extract(it) })
         // A preferred address must be HTTPS: reporting an http:// URL as "the"
         // address would be a security regression dressed as convenience.
-        val preferred = urls.firstOrNull { it.startsWith(SECURE_SCHEME) }
+        val preferred = urls.firstOrNull { isSecure(it) }
         return Found(urls, preferred, lifetimeMs(bounded))
     }
 
@@ -80,12 +80,10 @@ object PublicUrl {
             if (trimmed.isEmpty()) continue
             seen.add(trimmed)
         }
-        return seen.sortedWith(
-            compareBy(
-                { schemeWeight(it) },
-                { seen.indexOf(it) }
-            )
-        )
+        // One key only: `sortedWith` is stable, so the encounter order is kept
+        // inside each scheme. A second `indexOf` key would make this quadratic
+        // in the number of addresses a banner happens to contain.
+        return seen.sortedWith(compareBy { schemeWeight(it) })
     }
 
     /**
@@ -109,9 +107,13 @@ object PublicUrl {
                 "day" -> DAY_MS
                 else -> continue
             }
+            // Refuse *before* multiplying. `value * factor` wraps for a large
+            // `value`, and a wrapped product is negative — which passes the
+            // `> MAX_LIFETIME_MS` test below and would be returned as a
+            // measured lifetime. A banner claiming a decade is not a session
+            // length, and one claiming Long.MAX_VALUE minutes is not either.
+            if (value > MAX_LIFETIME_MS / factor) continue
             val total = value * factor
-            // A banner that claims a decade is not a session length; refusing
-            // to read it keeps the renewal timer out of the absurd.
             if (total > MAX_LIFETIME_MS) continue
             return total
         }
@@ -131,13 +133,15 @@ object PublicUrl {
     }
 
     /** True when [url] is an HTTPS address, i.e. one an app may be pointed at. */
-    fun isSecure(url: String?): Boolean = url != null && url.startsWith(SECURE_SCHEME)
+    fun isSecure(url: String?): Boolean =
+        url != null && url.regionMatches(0, SECURE_SCHEME, 0, SECURE_SCHEME.length, true)
 
     // ------------------------------------------------------------------ internals
 
+    /** The URL regex matches case-insensitively, so the ranking must too. */
     private fun schemeWeight(url: String): Int = when {
-        url.startsWith(SECURE_SCHEME) -> 0
-        url.startsWith(PLAIN_SCHEME) -> 1
+        url.regionMatches(0, SECURE_SCHEME, 0, SECURE_SCHEME.length, true) -> 0
+        url.regionMatches(0, PLAIN_SCHEME, 0, PLAIN_SCHEME.length, true) -> 1
         else -> 2
     }
 

@@ -5,9 +5,11 @@ package app.grom.server.ssh
  * When a public-URL session has to be replaced (D137).
  *
  * An edge ends a free session after a stated length. The address it issued is
- * tied to that session, so the only honest thing Grom can do is start a new
- * session *before* the old one dies and report the new address — which is a
- * different URL.
+ * tied to that session, so Grom replaces the session shortly before the edge
+ * would end it and reports the new address — which is a different URL. The
+ * replacement closes the old session first (the edge is not assumed to accept
+ * two concurrent tunnels), so the address has a short gap while the new
+ * session comes up; this schedule only decides *when* the attempt starts.
  *
  * This is deliberately a pure schedule: no thread, no clock read, no network.
  * The loop in [app.grom.server.ssh.SshTunnelManager] asks it two questions and
@@ -25,10 +27,10 @@ internal object PublicTunnelSchedule {
     const val DEFAULT_SESSION_MS: Long = 60L * 60 * 1000
 
     /**
-     * How long before the stated end the replacement is started. Two minutes:
-     * long enough that a slow reconnect still lands before the old session
-     * dies, short enough that the address does not change more often than it
-     * has to.
+     * How long before the stated end the replacement is attempted. Two minutes:
+     * the old session is closed before the replacement is dialled, so this lead
+     * is the margin in which a failed attempt can be retried before the old
+     * session would have expired anyway.
      */
     const val RENEW_LEAD_MS: Long = 2L * 60 * 1000
 
