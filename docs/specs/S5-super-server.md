@@ -774,3 +774,18 @@ asserts a step which did not happen.
 - An SSH channel registered on a session MUST be closed if it fails to open.
 - Bytes delivered by two pump threads MUST be appended to the capture under one
   monitor.
+
+### S5-R073 — an SSH session registers what the handshake needs, and a failed call names its cause (D141)
+
+A check that fails MUST say why, and a session MUST be self-sufficient about the
+algorithms it may be asked to verify.
+
+- An SSH client MUST register the Ed25519 provider before it is built, for every
+  authentication method — an `ssh-ed25519` host key MUST be verifiable without
+  the target having used key authentication.
+- A tunnel operation that throws MUST surface its code to the caller, and MUST
+  NOT let an API exception escape an IPC boundary as a bare throw.
+- A transport or dispatch failure that produces no reply MUST be reported with
+  its reason; "failed" alone is not an acceptable outcome of an operator action.
+- A reason shown to the operator MUST NOT contain a credential, a token or a
+  secret.

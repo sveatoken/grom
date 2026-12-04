@@ -40,6 +40,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1AB — a deploy proves the candidate before it replaces anything** | **done** | `apps/DeployTransaction.kt` (`AppDeploy`) owns the order of §G.4's steps over thirteen injected effects, so no socket, process or file lives in the decision; `ReleaseStore` grew `promote` (rename only), `publish` (`proven`, then `previous`, then `current` last), `install` (materialise a release into `app/`) and `restorePrevious`/`discardPrevious` (the one-generation undo, which is what lets a **first** deploy roll back), with `commit` = `promote` + `publish`; `AppLauncher.build` takes a `codeDir`, so the candidate is launched from `releases/<version>.staging/` on a temporary port that is never remembered in `ports`; `AndroidAppManager.deploy()` runs the candidate gate, the swap and the stable gate without holding the manager's lock, records the stable verdict for `status()`/`GET …/gate`, and rolls the parked code back when the stable start, the stable gate or the pointer write fails; `POST /grom/v1/apps/deploy` is operator-only and there is no data-plane deploy route; D136, S5-R069 |
 | **1AC — a public HTTPS address, and a key an ordinary app can send** | **done** | `ssh/SshTarget.kt` gained a provider (`vps` behaves exactly as before; `pinggy` asks for port **0** on the wildcard and derives its user name from an optional sealed token); `ssh/TunnelSession.kt` is the only file that opens a session channel and is reached only for an edge; `ssh/PublicUrl.kt` parses the address the edge prints (matched by scheme, HTTPS first, the edge's own pages excluded) and its stated lifetime; `ssh/PublicTunnelSchedule.kt` renews two minutes before the stated end with a bounded backoff; `SshTunnelManager` reports `publicUrl`/`expiresAtMs`/`assignedPort` per tunnel, and `/v1/status` offers a single top-level address only when exactly one tunnel is live. `SuperServerConfig` gained a **static bearer key** that stores only `secretSha256`, and `SuperAuth` maps it to a *scoped* principal limited to `PEER_GRANTABLE`, so `Authorization: Bearer ...` reaches the same routes a paired device may use. D137, D138, S5-R070, S5-R071 |
 | **1AD — the audit that found real defects, and their fixes** | **done** | nineteen defects were found by reading the shipped tree and fixed: `PublicUrl` overflowed `value * factor` into a negative "measured" lifetime (checked before multiplying) and ranked addresses case-sensitively while the matcher was case-insensitive; `TunnelSession` leaked a registered channel when `open`/`verify` threw; `BannerCapture` wrote to one buffer from two pump threads without a monitor; `SshTunnelManager` had a dead `TunnelInfo`, refused an edge on a missing Ed25519 key it never uses, wrote `SHA256:unavailable` as a pin, cleared a **new** tunnel on a **stale** session's close callback, and reported `HOST_KEY_MISMATCH` only when a fingerprint existed; `SshTargetStore` let `token` override `clearToken`; `SuperServerConfig` silently dropped an unknown bearer scope instead of refusing it; `ReleaseStore.publish` left `proven=true` after a failed pointer write and `rollback` left `app/` unnamed after a failed `previous` write, both now undone; `GromActivity` showed a bearer secret after a **failed** persist, treated an edge target as having a saved password, and omitted `publicUrl`/`expiresAtMs` from the row signature so a renewal could not repaint. D139, S5-R072 |
+| **1AE — the SSH check explains itself, and EdDSA is there before the handshake** | **done** | a report of "Test connection says *failed*" exposed three defects on the same path, none of them about the operator's VPS: `SshKeys.ensureProvider()` is now called by `SshTunnelManager.open()` before the client is built, so a **password** target can verify an `ssh-ed25519` host key (previously the CC0 provider was registered only as a side effect of the key path, and a stock OpenSSH server offers Ed25519 by default); `sshRun` keeps the thrown exception instead of discarding it through `getOrNull()`, so the screen names the reason (`ssh_err_call`) rather than reporting "SSH: failed"; and `sshConnect`/`sshVerify`, the only two SSH methods that let an `ApiException` escape over Binder, now map it to `GROM_E_<code>` like their siblings. D141, S5-R073 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
 | **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the twelve `/grom/v1/apps/*` control routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB. Still missing: dependency installation, the sources that produce a candidate (T-12/T-13), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -47,13 +48,15 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.36.0` (versionCode 38). **Phase 1AD** (the forensic audit of
-1AC, D139) is released as `v0.36.0` and described in §16; it changes no
-capability and adds no route. The fifteen gates in `tools/run-gates` are the
-baseline; every phase below adds tests, not gates that replace them.
+Current version: `0.37.0` (versionCode 39). **Phase 1AE** (the three defects behind
+"Test connection says *failed*", D141) is released as `v0.37.0` and described in
+§17; it changes no capability and adds no route. The fifteen gates in
+`tools/run-gates` are the baseline; every phase below adds tests, not gates that
+replace them.
 
-**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138) and 1AD are released as
-`v0.33.0`, `v0.34.0`, `v0.35.0` and `v0.36.0`.** They are described in §13–§16.
+**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD and 1AE are released as
+`v0.33.0`, `v0.34.0`, `v0.35.0`, `v0.36.0` and `v0.37.0`.** They are described in
+§13–§17.
 "Done" on a row means the code and its JVM tests are in the tagged tree and the
 release workflow built and published both APKs — not that anything was measured
 on a physical phone (B2). For 1AC specifically, the live edge was exercised from
@@ -71,7 +74,8 @@ picker) or T-13 (an HTTPS archive) exists, the transaction is reachable only by 
 operator or a test that stages the tree by hand. T-16/T-17, T-03 and T-11 landed
 as 1Y, 1Z and 1AB; 1AC added the public URL and the static bearer key (D137,
 D138) and is released as `v0.35.0`; 1AD audited both and fixed the defects it
-found (D139) in `v0.36.0`. T-05, T-06 and T-07 still have no file, and §4
+found (D139) in `v0.36.0`; 1AE fixed the SSH check path (D141) in `v0.37.0`.
+T-05, T-06 and T-07 still have no file, and §4
 records what that means for closing 1B. §9–§16 below record exactly what landed,
 what is deliberately still open, and why.
 
@@ -1521,3 +1525,50 @@ still answered `v0.35.0`. The pin moved to `24.23.0` (same sonames, same
 measured V8/ABI/SQLite, re-verified by execution), the tag was moved once to the
 commit carrying that fix, and only then did the release run. A tag whose release
 exists is never moved.
+
+---
+
+## 17. The SSH check explains itself, and EdDSA is there before the handshake (D141)
+
+Phase **1AE**, released as `v0.37.0`. It adds no capability, no route, no
+dependency and no test gate. It is three defects on one path — *External
+servers → Test connection* — found after an operator reported that the check says
+**failed** against his own VPS.
+
+### 17.1 What was wrong, and why the fix is the fix
+
+| Defect | File | What went wrong | Fix |
+|---|---|---|---|
+| The EdDSA provider was registered by the key path only | `ssh/SshTunnelManager.kt` | `SshKeys` registers the CC0 `net.i2p.crypto:eddsa` provider inside its own functions, so a **password** target opened a client with no EdDSA provider. MINA needs it to verify an `ssh-ed25519` host key, which OpenSSH 8.8+ offers by default, so the handshake could fail for a reason unrelated to the password and was reported as `SSH_HANDSHAKE_FAILED` | `SshTunnelManager.open()` calls `SshKeys.ensureProvider()` before the client is built; idempotent, harmless where the platform already has EdDSA |
+| A thrown Binder call became a shrug | `GromActivity.kt` | `sshRun` wrapped the call in `runCatching { … }.getOrNull()`, so the exception — including the `IllegalStateException("GROM_E_<code>: …")` the same file raises — reached the screen as a null reply, and the operator read "SSH: failed" | the exception is kept and named through `ssh_err_call`; the message is a code, a stage or a socket error, never a credential |
+| Two SSH methods let an `ApiException` cross Binder | `service/GromService.kt` | `sshConnect` and `sshVerify` were the only SSH methods that threw instead of returning `GROM_E_<code>`, and an escaped exception is indistinguishable from a crash at the caller | both map it the same way as their siblings |
+
+**The one test:** `a password check registers the Ed25519 provider by itself`
+learns the target's host key, then removes the provider and proves a password
+check puts it back. It fails on the old code and passes on the new; that is the
+only part of this phase proven by a failing test, because it is the only part
+that is a deterministic function of the code. The other two are proven by reading
+the path.
+
+### 17.2 Proven here
+
+**On the JVM:** the whole SSH package (`app.grom.server.ssh.*`) — **88 tests, 0
+failures** — now includes the provider-registration case. The module total goes
+from 1622 to **1623**; `tools/test-policy` stays at **157** checks (this phase
+adds no new gate rule). Lint is clean on both flavours.
+
+### 17.3 Not proven, and unchanged by this phase
+
+1. **No physical phone** — `androidTest` is still empty (B2). The dialog, the
+   message on screen and the whole path on a device are unmeasured.
+2. **No live OpenSSH server** — the test drives MINA against an in-process
+   server. Which of the three defects (if any) produced the operator's failure is
+   **not** known, and this phase does not claim to know.
+3. **No real renewal or second application** — unchanged from §16.3.
+
+### 17.4 What is still open
+
+Unchanged: **T-12/T-13** (candidate sources), **API 14 + UI** for Hosted apps,
+**B2** (the first phone) and **D4** (the production signing key). The next
+diagnostic step is the operator's own report: with this build the screen names
+the reason instead of saying "failed", so the next message is evidence.

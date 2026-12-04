@@ -296,6 +296,21 @@ Some providers put a drop-in in `/etc/ssh/sshd_config.d/` that overrides the mai
 file; `sudo sshd -T | grep -E 'passwordauthentication|permitrootlogin'` prints
 what `sshd` will actually use.
 
+### An ed25519 host key and a password target (D141)
+
+OpenSSH 8.8+ offers an `ssh-ed25519` host key by default on a stock Ubuntu,
+Debian or Hetzner image, and MINA needs the CC0 EdDSA provider to check it.
+That provider used to be registered as a side effect of the key-authentication
+path only, so a **password** target could fail the handshake for a reason that
+had nothing to do with the password. Every session now registers it before the
+client is built (`SshKeys.ensureProvider()`), for every authentication method.
+
+If a check still fails, the screen now names what came back instead of
+"SSH: failed": a stable `SSH_*` code (this file's table), or
+`The server did not answer the check: <reason>` when the call itself
+never produced a reply. That sentence never contains a credential. The reason is
+what makes the next report a diagnosis — quote it verbatim.
+
 ### What Grom never does here
 
 It never edits `sshd_config`, never runs a command on the VPS (the session has no

@@ -3487,3 +3487,41 @@ Re-verified by execution, not by assumption:
 consumer ever saw the first tag. It now points at the commit that carries this
 fix. This is not a licence to re-tag published versions: a tag whose release
 exists is never moved.
+
+## D141 — The SSH check explains itself, and EdDSA is there before the handshake
+
+**ACCEPTED.** A report of "Test connection says *failed*" on an operator's own
+VPS exposed three real defects on the same path. None of them is about that VPS;
+all three are about what Grom did with the answer it got.
+
+1. **The Ed25519 provider was registered by the key path only.** `SshKeys`
+   registers the CC0 `net.i2p.crypto:eddsa` provider inside its own functions,
+   so a session reached it only when the target authenticated with a key. A
+   password target therefore opened an SSH client with no EdDSA provider at
+   all. MINA needs that provider to check an `ssh-ed25519` host key, and
+   OpenSSH 8.8+ offers exactly that key on a stock Ubuntu/Debian install — the
+   handshake could fail for a reason that has nothing to do with the password,
+   and it was reported as `SSH_HANDSHAKE_FAILED`.
+   `SshTunnelManager.open()` now calls `SshKeys.ensureProvider()` before the
+   client is built. Idempotent, and harmless where the platform already has
+   EdDSA. Pinned by a test that removes the provider, proves a password check
+   learns a host key and then proves the provider is back; the test fails on the
+   old code (`SshTunnelManagerTest`).
+
+2. **A thrown Binder call was reported as "SSH: failed".** `sshRun` wrapped the
+   call in `runCatching { ... }.getOrNull()`, so any exception — including the
+   `IllegalStateException("GROM_E_<code>: ...")` this same file raises for an API
+   refusal — reached the screen as a null reply and the operator read
+   "SSH: failed". The exception is kept and named (`ssh_err_call`), so the next
+   report is a diagnosis.
+
+3. **`sshConnect` and `sshVerify` were the only two SSH methods that let an
+   `ApiException` escape over Binder.** Their siblings already map it to
+   `GROM_E_<code>`, and an escaped exception is indistinguishable from a crash to
+   the caller. Both now map it the same way.
+
+What this does **not** claim: it is not proven on a phone, against a real
+OpenSSH server, or with the operator's own VPS. The provider gap is proven on the
+JVM by removing the provider; the other two are proven by reading the path, not
+by a live failure. The message a device shows after this change is the evidence
+that will name the next cause if one remains.

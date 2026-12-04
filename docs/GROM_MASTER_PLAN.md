@@ -1565,8 +1565,13 @@ no file. T-04 (the deploy health gate, `apps/HealthGate.kt`) exists as of
 phase 1AA (D135) and T-11 (the deploy transaction, `apps/DeployTransaction.kt`)
 as of phase 1AB (D136); both are released (`v0.33.0`, `v0.34.0`). Phase 1AC
 (D137, D138) added a public HTTPS address through an SSH edge and a static bearer
-key for clients that can only send one header; it is released as `v0.35.0`. The
-roadmap's §1 names T-12/T-13 (the deploy sources) as the next
+key for clients that can only send one header; it is released as `v0.35.0`.
+Phase 1AD (D139) read the shipped 1AC tree again and fixed nineteen defects; it
+is released as `v0.36.0`. Phase 1AE (D141) fixed three defects on the SSH
+*Test connection* path — the EdDSA provider is now registered for every
+authentication method, a thrown Binder call names its reason, and `sshConnect`/
+`sshVerify` map an `ApiException` instead of letting it escape; it is released
+as `v0.37.0`. The roadmap's §1 names T-12/T-13 (the deploy sources) as the next
 concrete action, because the transaction of phase 1AB consumes a candidate that
 nothing in the tree produces yet.
 
