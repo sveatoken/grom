@@ -1079,6 +1079,13 @@ check "a bearer key is stored as a digest, never as the secret" \
 check "the status document reports one public address, never a guess" \
   bash -c 'M=engine/src/main/java/app/grom/server/ssh/SshTunnelManager.kt && grep -q "\"publicUrl\" to single?.get(\"publicUrl\")" "$M" && grep -q "\"publicUrlCount\" to live.size" "$M" && grep -q "val single = live.singleOrNull()" "$M" && R=engine/src/main/java/app/grom/server/ServerRuntime.kt && grep -q "mapNotNull { it\[\"publicUrl\"\] as? String }" "$R" && grep -q ".singleOrNull()" "$R"'
 
+# 157. The banner capture is handed to the channel as *both* stdout and stderr,
+#      and SSH pumps those on two threads, so its writes race by construction. A
+#      plain StringBuilder there loses or tears the address; the writes must take
+#      the same monitor the readers take.
+check "the banner capture is written under the monitor it is read under" \
+  bash -c 'F=engine/src/main/java/app/grom/server/ssh/TunnelSession.kt && C=$(awk "/internal class BannerCapture/{f=1} f{print} f&&/^}$/{exit}" "$F") && printf "%s" "$C" | grep -q "private fun appendByte" && [ "$(printf "%s" "$C" | grep -c "@Synchronized")" -ge 4 ] && [ "$(printf "%s" "$C" | grep -c "override fun write")" -eq 2 ]'
+
 echo
 TOTAL=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ]; then

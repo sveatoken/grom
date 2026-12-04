@@ -3123,6 +3123,15 @@ deploy has none, so `install(keepPrevious = true)` parks the replaced `app/` at
 uses. A failed deploy therefore ends with the program running the code it ran
 before, whatever the store knows about it.
 
+**3b. The one crash window, stated plainly.** `install` replaces `app/` *before*
+the stable gate, because that gate has to probe the code on the stable port. A
+process death between `INSTALL` and `PUBLISH` (not a returned failure — the
+transaction undoes those) therefore restarts the launcher on the **new** code
+while `current` still names the old release and the new one stays
+`proven = false`. "The pointer moves last" is true for the pointers; it is not
+the claim that the old code is what runs after that crash. The operator sees the
+new version unproven in `releases` and can `activate` it or roll back.
+
 **4. The candidate runs from the staging tree, on a port that is not the stable
 one.** `AppLauncher.build` gained a `codeDir` parameter (default `app/`), so the
 candidate is read from `releases/<version>.staging/` while the code it will
@@ -3206,10 +3215,14 @@ measured property of the edge, not a preference:
    If the edge states no session length, `PublicTunnelSchedule` falls back to the
    documented free-plan hour **and the fallback is a constant a test can name**,
    never a number written into a report as if it were measured.
-4. **Renewal happens before the end, not after it.** The replacement starts
-   `RENEW_LEAD_MS` (two minutes) before the stated end, so the address changes
-   while the old one still answers. A failed renewal backs off (5 s doubling to
-   60 s) and does not clear the operator's intent: a dropout is not a Stop.
+4. **Renewal is attempted before the end, not after it.** The replacement
+   attempt starts `RENEW_LEAD_MS` (two minutes) before the stated end. The old
+   session is closed **first**, so the address stops answering while the new
+   session is being established and the reported URL changes after a gap of one
+   connect attempt. Whether the edge would accept a second concurrent session
+   was not measured, and the code does not assume it. A failed renewal backs off
+   (5 s doubling to 60 s) and does not clear the operator's intent: a dropout is
+   not a Stop.
 5. **The forwarding policy is unchanged from D111, and that is measured.** This
    was written the other way round first: the filter was read as comparing the
    *remote* requested endpoint and "fixed" accordingly — after which an
@@ -3232,22 +3245,37 @@ measured property of the edge, not a preference:
    fronts a domain, but weakening the check to "any key" would let an on-path
    attacker receive the traffic Grom's credentials travel in.
 
-**What was measured against the live edge (2026-12-02).** Using the same
-`sshd-core 2.13.1` client the app ships: the TCP handshake succeeded and the
-server identified itself as `SSH-2.0-Pinggy.IO`; authentication with the
-`auth+http` user name and the placeholder password succeeded; a
-`startRemotePortForwarding(0.0.0.0:0, …)` request was accepted and the edge
-assigned ports (`9`, `3`, `5`, `1`, `8` across runs — it varies); the session
-channel printed the banner, including `Your tunnel will expire in 60 minutes` and
-two HTTPS addresses, plus `https://dashboard.pinggy.io`, which the parser drops;
-the edge's key is **RSA** with SHA-256 (Base64)
+**What was measured against the live edge (2026-12-02, re-checked 2026-12-03).**
+Using the same `sshd-core 2.13.1` client the app ships: the TCP handshake
+succeeded and the server identified itself as `SSH-2.0-Pinggy.IO`;
+authentication with the `auth+http` user name and the placeholder password
+succeeded; a `startRemotePortForwarding(0.0.0.0:0, …)` request was accepted and
+the edge assigned ports (`9`, `3`, `5`, `1`, `8`, `7` across runs — it varies);
+the session channel printed the banner, including `Your tunnel will expire in 60
+minutes` and two HTTPS addresses, plus `https://dashboard.pinggy.io`, which the
+parser drops; the edge's key is **RSA** with SHA-256 (Base64)
 `7208O3+gtzwdBVNHCUy9fy4m3EhTLmittcKYEDOnIq8=`. A request to the issued
 `https://<id>.free.pinggy.net` address returned `HTTP 200` with the body of a
 loopback server, and that server logged the hit — with a forwarding filter that
 mirrors `SshForwardingPolicy` (only `TYPE_FORWARDED`, only `127.0.0.1:<port>`),
-which logged `dest=127.0.0.1:47998 -> true`. Without an explicit forwarding
-filter the same probe received an empty reply and no request arrived, which is
-what makes the filter, not the edge, the thing that carries traffic.
+which logged `dest=127.0.0.1:47998 -> true`. On 2026-12-03 a request reached the
+loopback server through the tunnel again — the server logged
+`HIT path=/grom-policy-today` at 15:23 UTC — and the captured banner fed to the
+real `PublicUrl` returned both addresses, the HTTPS one as preferred, and a
+stated lifetime of 3,600,000 ms. The recorded `HTTP 200` with body
+`GROM-LIVE-OK` is from 2026-12-02. Without an explicit forwarding filter the same
+probe received an empty reply and no request arrived, which is what makes the
+filter, not the edge, the thing that carries traffic.
+
+**Delivery is not reproducible on demand from this environment.** Later on
+2026-12-03 the same probe still completed the handshake, authentication, the
+port-0 forward (assigned ports `4`, `6`, `3`) and the banner, but a request to
+the issued address did not arrive: TLS to `https://<id>.run.pinggy-free.link`
+was reset by the peer and `https://<id>.free.pinggy.net` did not resolve
+(`NXDOMAIN`). No cause is claimed — an edge-side limit, this sandbox's egress and
+a protocol detail all fit the evidence equally. What the code depends on (the
+forward, the banner, the assignment) was exercised; whether a given edge session
+forwards traffic must be confirmed on a real phone.
 
 **What is still not measured.** No physical phone has run this, and a full
 60-minute session was not held to its renewal moment: the schedule is a pure
@@ -3264,6 +3292,15 @@ is the SSH tunnel.
 uses them; Grom does not need them and they widen the filter), a persistent
 subdomain configuration, and a UI that shows a countdown beyond the minutes the
 row already prints.
+
+**The banner capture is the one object two threads write to.** `TunnelSession`
+hands the same `BannerCapture` to the channel as both its stdout and its stderr,
+and SSH pumps those on separate threads. Its writes therefore take the same
+monitor as its reads; before this was stated, a `StringBuilder` append could be
+torn across the two pumps and the address the edge printed was lost. The tear is
+not probabilistic in principle and the fix is not a retry: check 157 pins the
+monitor, and `BannerCaptureTest` drives two threads into one capture and asserts
+that every line is a whole payload.
 
 ## D138 — A static bearer key is a scoped client, and only its digest is stored
 
@@ -3307,3 +3344,115 @@ configuration through the store it already owns — so `API_VERSION` stays 13.
 scoped keys narrower than the grantable set chosen in the UI, and any use of a
 bearer key for the control plane (the control plane keeps its own token and never
 leaves loopback).
+
+## D139 — The audit was worth running: nineteen real defects, and what it did not find
+
+After `v0.35.0` shipped, the whole tree was read again rather than trusted. The
+audit looked for three different things and found all three: real defects in the
+freshly shipped 1AC code, real defects in the older release store that only a
+failure-injection test reaches, and documentation that described behaviour the
+code did not have. Nothing here is new capability; every fix makes a claim true
+that was already written down.
+
+### 1. The address parser
+
+1. **The lifetime check ran after the multiplication.** `value * factor` wraps
+   for a large stated value, and a negative product passes `> MAX_LIFETIME_MS`,
+   so an absurd banner would be reported as a *measured* lifetime. The guard is
+   now `value > MAX_LIFETIME_MS / factor` before the multiply.
+2. **The matcher was case-insensitive and the ranking was not.**
+   `Regex(..., IGNORE_CASE)` recognises `HTTPS://`, while
+   `startsWith("https://")` did not, so such an address was parsed and then
+   never preferred. Both now use `regionMatches(..., ignoreCase = true)`.
+3. **`rank()` used `seen.indexOf` as a tie-breaker**, which is O(n²) in the
+   number of addresses a banner prints. One integer key is enough;
+   `sortedWith` is stable, so encounter order is still preserved.
+
+### 2. The session resources
+
+4. **A channel that failed to open was never closed.** `createShellChannel()`
+   registers the channel on the session before `open()`, so a throw in
+   `open`/`verify` leaked one channel per refused attempt. The created channel is
+   closed in the `catch`.
+5. **Two pump threads wrote one buffer without a monitor.** MINA delivers stdout
+   and stderr on separate threads and both are pointed at one `BannerCapture`; an
+   address could be lost or torn. The buffer is now written under a single
+   monitor (`@Synchronized` + one `appendByte`). Check 157 pins it, and a
+   `CountDownLatch` test drives both writers at once.
+
+### 3. The tunnel manager
+
+6. **`TunnelInfo` was dead.** Eleven fields, zero references; status is built
+   directly into maps. Removed.
+7. **An edge was refused on a key it never uses.** The Ed25519 availability
+   preflight ran for every target with `auth = KEY`, but an edge derives its user
+   name from a token and never signs. It is skipped for `isPublicTunnel()`.
+8. **`SHA256:unavailable` could be pinned.** When the verifier never saw a key,
+   that literal was written as the target's pin and locked the target against
+   every future key. Only a key that was actually observed is pinned.
+9. **A stale session's close could clear a newer tunnel.** The close callback
+   removed by `target.id` alone, so the renewal's predecessor arriving late could
+   delete the session that had replaced it. It now compares identity
+   (`gone.session !== closed`) and removes by the specific entry.
+10. **`HOST_KEY_MISMATCH` was conditional on a printed fingerprint.** The
+    mismatch verdict is independent of whether a fingerprint was available, and
+    is now reported either way.
+
+### 4. The stores
+
+11. **`token` beat `clearToken` in the same update.** Clearing a token and
+    setting one in one draft silently kept the token. `clearToken` now wins.
+12. **An unknown bearer scope was dropped silently.** `PeerScope.fromJson`
+    discarded it, so a key quietly lost a permission instead of the
+    configuration being refused. Unknown values are preserved and
+    `decodedScopes()` returns `null`, which `validate` reports as
+    `BAD_BEARER_SCOPE`.
+13. **`publish` left a false `proven = true`.** The metadata was rewritten
+    before the pointers; a failed `current` write left a version claiming it had
+    passed its gate though it never became current. The previous metadata is now
+    restored.
+14. **A refused `rollback` left `app/` unnamed.** The swap happens before the
+    pointer writes, so a failed `current` write left the launcher running code
+    the store no longer names. The refusal now restores `previous` **and**
+    reinstalls `app/` from `current`.
+15. **A pointer write had a window with no file.** `writePointer` deleted then
+    renamed; a crash between the two left no pointer at all. It now renames over
+    the existing file, with a `copyTo` fallback where a rename cannot replace.
+
+### 5. The operator screen
+
+16. **A bearer secret was shown after a failed persist.** The dialog displayed
+    the one-time secret even when the configuration write failed, so the operator
+    could copy a key that was never saved. `persistSuperConfig` now returns
+    `Boolean` and the secret is shown only after a successful write.
+17. **An edge target looked like it had a saved password.** Edge targets have no
+    password, so an empty field was accepted for a VPS and refused only after the
+    dialog closed. Edge targets are no longer treated as having a stored secret.
+18. **The row signature ignored the address.** `publicUrl` and `expiresAtMs`
+    were absent from the signature that decides whether to repaint, so a renewal
+    would not have refreshed the screen. Both are in it.
+19. **`PublicTunnelSchedule`'s comment described the wrong order.** It said the
+    new session starts before the old one ends; the code closes the old session
+    first. The comment now says what the code does, and the decision (§3 of D137,
+    rule 4) states the gap that follows.
+
+### What the audit did not find
+
+- **No leaked credential.** A `git grep` over tracked files finds only test
+  fixtures and the two committed **test** keystores documented by D4.
+- **No deleted file** in the entire history (`--diff-filter=D` is empty), and no
+  untracked or stray file in the released tree.
+- **No control-plane exposure.** The forward target is still
+  `localDataPlane()`, and `BindPolicy` still admits only loopback.
+- **No new route and no new dependency.** `API_VERSION` stays 13, and the
+  dependency ledger is unchanged.
+
+### What remains true after the audit
+
+Delivery through the edge is still not reproducible on demand from this
+environment (D137); the renewal moment of a real session is still untested; and
+there is still no physical phone. The audit corrected code and documentation, not
+those boundaries.
+
+*Added by this audit:* seven test cases (1615 → 1622), so 1AC plus the audit is
+66 cases since `v0.34.0` (1556 → 1622), and check 157 in `tools/test-policy`.

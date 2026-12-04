@@ -41,7 +41,8 @@ This is enforced twice:
    public address there and nowhere else, and it is opened **only** when the
    target's provider is the edge. A VPS target can never ask for one, so on the
    operator's own server the rule above is unchanged — check 29 pins the file
-   count and the guard.
+   count and the absence of any other shell/exec/subSystem call, and check 149
+   pins the `isPublicTunnel()` guard that makes the channel edge-only.
 2. The client installs `SshForwardingPolicy`, which accepts a `forwarded-tcpip`
    channel only when the destination is **exactly the endpoint this connection
    asked to expose** — the address and port returned by `localDataPlane()`, taken
@@ -363,10 +364,13 @@ address is unknown. Grom does not invent one.
 ### Renewal
 
 The free plan ends the session after an hour, and the address dies with it. Two
-minutes before the stated end, Grom starts a replacement session and reports the
-new address; a failed attempt backs off (5 s, 10 s, 20 s, capped at 60 s) and does
-not clear the operator's intent. The address changes on every renewal — a stable
-URL is the edge's paid tier or the operator's own VPS.
+minutes before the stated end, Grom replaces the session and reports the new
+address. The old session is closed **first** — the edge is not assumed to accept
+two concurrent tunnels — so the address stops answering while the replacement is
+established and the reported URL changes after a gap of one connect attempt. A
+failed attempt backs off (5 s, 10 s, 20 s, capped at 60 s) and does not clear the
+operator's intent. The address changes on every renewal — a stable URL is the
+edge's paid tier or the operator's own VPS.
 
 ### What is still true about the security
 
@@ -380,18 +384,40 @@ URL is the edge's paid tier or the operator's own VPS.
   plane (47002) and nowhere else; the control plane stays on loopback (D5).
 - **TLS is the edge's**, not Grom's (D47). The hop from the edge to the phone is
   the SSH tunnel, encrypted by SSH.
+- **A tunnelled request looks local to the data plane.** The forward dials
+  `127.0.0.1:<data plane port>` (or the LAN address when the plane is bound
+  there), so every request arriving through the tunnel carries the phone's own
+  source address. The per-client request budget and the failed-login lockout
+  therefore see **one** client for everyone behind the tunnel, and an
+  unauthenticated caller on the internet can spend that budget or trigger the
+  5-failure / 5-minute login lockout. Scoped bearer keys avoid the login endpoint;
+  they do not make the rate limit per-app. This is a property of the reverse
+  forward, not something the tunnel code can distinguish; a trusted forwarded
+  address would have to be introduced deliberately, and no such header is read
+  today.
 
 ### What was measured, and what was not
 
-The live edge **was** reachable from this environment (2026-12-02) and was
-exercised with the same `sshd-core 2.13.1` client the app ships: the handshake
-(`SSH-2.0-Pinggy.IO`), `auth+http` authentication, a `0.0.0.0:0` forward with an
-assigned port, the banner (two HTTPS addresses, `Your tunnel will expire in 60
-minutes`, and `dashboard.pinggy.io` which the parser drops), the RSA host key
-(`sha256` Base64 `7208O3+gtzwdBVNHCUy9fy4m3EhTLmittcKYEDOnIq8=`), and a request
-carried end to end — the loopback program answered `HTTP 200` and logged the hit,
-with a filter that mirrors `SshForwardingPolicy` and logged
-`dest=127.0.0.1:<port> -> true`.
+The live edge **was** reachable from this environment and was exercised with the
+same `sshd-core 2.13.1` client the app ships — first on 2026-12-02 and again on
+2026-12-03: the handshake (`SSH-2.0-Pinggy.IO`), `auth+http` authentication, a
+`0.0.0.0:0` forward with an assigned port, the banner (two HTTPS addresses,
+`Your tunnel will expire in 60 minutes`, and `dashboard.pinggy.io` which the
+parser drops), the RSA host key (`sha256` Base64
+`7208O3+gtzwdBVNHCUy9fy4m3EhTLmittcKYEDOnIq8=`), and a request carried end to
+end — the loopback program answered `HTTP 200` and logged the hit, with a filter
+that mirrors `SshForwardingPolicy` and logged `dest=127.0.0.1:<port> -> true`.
+The 2026-12-03 run also fed the captured banner through the real `PublicUrl`
+class, which returned both addresses, chose the HTTPS one and read
+`lifetimeMs = 3600000`.
+
+**Delivery was not reproducible on demand.** Later on 2026-12-03 the handshake,
+authentication, port-0 forward and banner still worked, but a request to the
+issued address did not arrive: TLS to `https://<id>.run.pinggy-free.link` was
+reset by the peer, and `https://<id>.free.pinggy.net` did not resolve. No cause
+is claimed. The parts Grom implements — the forward, the assignment, the banner —
+are the parts that were exercised; whether a given session carries traffic has to
+be confirmed on a phone.
 
 **Not measured:** the renewal moment of a real 60-minute session (the schedule is
 unit-tested; the fifty-eight-minute behaviour is not), address stability across
@@ -421,14 +447,17 @@ message on these transitions only:
 | `ssh.closed` (unexpected) | `Grom: external server disconnected.` |
 | `ssh.failed` | `Grom: external server connection failed (CODE).` |
 | `ssh.hostkey.mismatch` | `Grom: external server key changed; refused.` |
-| `ssh.renew.failed` | `Grom: public URL could not be renewed.` |
 
 `ssh.disconnect` (a deliberate tap), `ssh.hostkey.learned`,
 `ssh.hostkey.unverified`, `ssh.verify` (D106), `ssh.active` (D107),
 `ssh.public.url` (an address was issued), `ssh.public.missing` (the edge printed
-none) and `ssh.renew.start` (a scheduled renewal began) do **not** notify: the first is the operator's own action, the next two are part of the
-first-use handshake the operator is looking at right now, and the last two are
-the result of a tap the operator just made.
+none), `ssh.renew.start` (a scheduled renewal began) and `ssh.renew.failed` (one
+renewal attempt did not connect) do **not** notify: the first is the operator's
+own action, the next two are part of the first-use handshake the operator is
+looking at right now, the last two are the result of a tap the operator just
+made, and a renewal failure is retried within seconds, so notifying on each
+attempt would be a burst rather than a signal. The failure is in the audit log
+and in the row's state.
 
 The message carries the stable code (`SSH_AUTH_FAILED`,
 `SSH_AUTH_METHOD_NOT_ALLOWED`, `SSH_HOST_UNREACHABLE`, `SSH_TIMEOUT`,

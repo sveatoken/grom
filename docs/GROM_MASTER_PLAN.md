@@ -172,13 +172,13 @@ row can be "good" and still improved.
 | 4 | CLI | **good** | operators script; a CLI over the loopback API costs nothing and adds no listener | kept as a `grom` CLI on the existing API `[PLANNED]` T-31 |
 | 5 | Dashboard | **not needed** | another listener, session store and XSS surface for a device whose urgent question is "is it running?" | replaced by the monochrome single screen (D36) plus a terminal CLI; no SPA |
 | 6 | `lib*.so` from `nativeLibraryDir` | **good** | exactly right: exec of app-private files is denied to apps targeting API 29+ | kept, extended to every runtime (D34, S3-R001) `[SHIPPED]` for Node |
-| 7 | Release directories + stable port | **good** | atomic deploy and a URL that survives a version bump | kept: `apps/<id>/releases/<version>/` + pointer file, port from the allocator `[PLANNED]` |
-| 8 | Health check before switching traffic | **good, improve** | one probe can pass on a process that dies a second later, and a stable port forbids true blue/green | candidate on a temporary port, two consecutive passes, cutover, probe again, auto-rollback `[PLANNED]` §G.4 |
-| 9 | Last five releases for rollback | **good** | cheap insurance; disk is the only cost | kept: five by default, pruned oldest-first and only after healthy `[PLANNED]` §G.5 |
-| 10 | Ed25519 pairing, signed responses | **good, improve** | the right primitive, but pairing without scopes is all-or-nothing | kept with node identity, per-pairing scopes, explicit approval `[PLANNED]` §M.2, §P.4 |
-| 11 | Keystore-encrypted env secrets | **good** | the one place a stored secret is worth more than the process reading it; Grom already does this for the LNbits key | generalised from one backend key to per-app secret sets (D44) `[PLANNED]` §G.7 |
-| 12 | mDNS discovery | **good, convenience only** | zero-config is real value, but discovery must never authenticate | kept as a hint: NSD announces, a human approves the key `[PLANNED]` §M.5 |
-| 13 | Tunnels reach app ports, never the admin API | **good — the best idea there** | it is the difference between exposing a service and exposing a device's control plane | kept as an invariant and made structural: the data plane proxies `/v1/apps/{id}/*`; the control plane has no route to a tunnel `[PLANNED]` §C.1, §L.5 |
+| 7 | Release directories + stable port | **good** | atomic deploy and a URL that survives a version bump | kept: `apps/<id>/releases/<version>/` + pointer file, port from the allocator `[SHIPPED]` (T-03, D134) |
+| 8 | Health check before switching traffic | **good, improve** | one probe can pass on a process that dies a second later, and a stable port forbids true blue/green | candidate on a temporary port, two consecutive passes, cutover, probe again, auto-rollback `[SHIPPED]` (T-04/T-11, D135/D136); a candidate **source** is still missing (T-12/T-13) |
+| 9 | Last five releases for rollback | **good** | cheap insurance; disk is the only cost | kept: five by default, pruned oldest-first and only after the release passed its gate `[SHIPPED]` (T-03, D134) |
+| 10 | Ed25519 pairing, signed responses | **good, improve** | the right primitive, but pairing without scopes is all-or-nothing | kept with node identity, per-pairing scopes, explicit approval `[SHIPPED]` (D70–D75) |
+| 11 | Keystore-encrypted env secrets | **good** | the one place a stored secret is worth more than the process reading it; Grom already does this for the LNbits key | generalised from one backend key to per-app secret sets `[SHIPPED]` (D128, `AppRegistry`) |
+| 12 | mDNS discovery | **good, convenience only** | zero-config is real value, but discovery must never authenticate | kept as a hint: NSD announces, a human approves the key `[PLANNED]` §M.5 — `cluster/Discovery.kt` does not exist |
+| 13 | Tunnels reach app ports, never the admin API | **good — the best idea there** | it is the difference between exposing a service and exposing a device's control plane | kept as an invariant and made structural: the data plane proxies `/v1/apps/{id}/*`; the control plane has no route to a tunnel `[SHIPPED]` (D133, `AppGateway`; §C.1, §L.5) |
 | 14 | The agent can be killed | **improve** | a TS supervisor and a TS child share one failure domain | not copied: the Android process supervises, the agent is a leaf (D12, D13) `[SHIPPED]` |
 | 15 | Admin API on the LAN without TLS | **replace** | a bearer token in clear text on Wi-Fi is a token an attacker owns | control plane stays loopback-only, fail-closed (D5); off-device access is the data plane behind a terminator (D47) `[SHIPPED]` |
 | 16 | No runtime-adapter contract (always Node) | **build new** | a universal server cannot hard-code one runtime or pretend a Python app is a Node app | `RuntimeAdapter` + Application Manager with honest per-runtime verdicts (§I, §J) `[PLANNED]` |
@@ -389,12 +389,13 @@ R6 is the concrete meaning of "adding an adapter must not require core changes"
 <files>/grom/
   grom-token                            0600 bearer token              [SHIPPED]
   super-server.json                     data-plane policy, atomic      [SHIPPED]
-  identity.json                         nodeId + public key            [PLANNED]
-  pairings.json, ports.json, adapters.json                              [PLANNED]
+  identity.json                         nodeId + public key            [SHIPPED]
+  peers.json                            paired devices and scopes      [SHIPPED]
+  ports.json, adapters.json                                            [PLANNED]
   node/grom-agent.js                    agent entry point              [SHIPPED]
   audit/audit.log, audit.log.1, audit.head   hash chain, 4 MiB rotation [SHIPPED]
   apps/<id>/{app.json,current,previous,releases/<v>/,data/,secrets.bin,state.json}
-  backup/<timestamp>.grombak                                            [PLANNED]
+  backup/<timestamp>.grombak   server-wide encrypted container        [PLANNED]
 ```
 
 Everything here is app-private storage, and the rule that does not move is D34:
@@ -410,7 +411,7 @@ an ELF named `lib*.so` in `jniLibs`; `files/` holds only data.
 | `grom-super-sse-*` | `SuperServer` `[SHIPPED]` | one per event stream | `maxSseClients` (default 4) |
 | control accept + workers | `LoopbackHttpServer` `[SHIPPED]` | `/grom/v1` | 8 connections (S2-R006) |
 | `grom-supervisor` | `ServerRuntime` `[SHIPPED]` | one tick per second | 1 |
-| `grom-app-<id>` | `AppSupervisor` `[PLANNED]` | stdout reader + wait per app | 1 per app |
+| `grom-app-<id>` | `AndroidAppManager` pump `[SHIPPED]` | stdout reader + wait per app | 1 per app |
 | `grom-resource` | `ResourceSampler` `[PLANNED]` | `/proc` sampling every 30 s | 1 |
 
 The total is bounded by the connection cap, the SSE cap, one thread per app, and a
@@ -998,6 +999,13 @@ default, no Docker/PostgreSQL/systemd — and D124/D125 give it the self-certify
 mailbox auth and the SDK client the phone uses. Grom the *server* still does not
 call out (D16): a host or tool drives `WanRelayClient` when it chooses to.
 
+**v0.35.0 adds one built-in outbound path, not inbound reachability.** D137 lets
+the operator point the existing reverse SSH client at a public-URL edge; the
+phone still initiates the connection and the edge terminates TLS. Nothing here
+makes `bind=PUBLIC` work, and the address belongs to the edge, not to the phone:
+it changes with the session on the free tier and is read from the banner (the
+`[SHIPPED]` row in §L.3), never configured.
+
 ### L.6 Test status for every row
 
 `[DEVICE]` for all of them. Nothing here has been reached from another machine
@@ -1489,6 +1497,11 @@ delivered capability for a promise.
 | per-program backup and restore | `apps/AppBackup.kt` (D129) — a directory archive with a SHA-256 manifest, not the server-wide encrypted container | `AppBackupTest` |
 | pair a second device with scopes | `cluster/Pairing.kt`, `cluster/PeerRecord.kt` `PeerScope` (D70–D75) | `PairingTest` |
 | a supervisor that survives a crash | `apps/AppSupervisor.kt` + `apps/AppPowerPolicy.kt` (D130) | `AppSupervisorTest` |
+| record, roll back and retain releases | `apps/ReleaseStore.kt` (T-03, D134) | `ReleaseStoreTest` |
+| prove a program against its own health endpoint | `apps/HealthGate.kt`, `apps/AppProbe.kt` (T-04, D135) | `HealthGateTest`, `AppProbeTest` |
+| health-gated cutover with rollback on failure | `apps/DeployTransaction.kt` (T-11, D136) | `DeployTransactionTest`, `AppDeployManagerTest` |
+| a public HTTPS URL through an SSH edge | `ssh/PublicUrl.kt`, `ssh/TunnelSession.kt`, `ssh/PublicTunnelSchedule.kt` (D137) | `PublicUrlTest`, `TunnelSessionWaitTest` |
+| a static bearer key for an ordinary app | `superserver/SuperServerConfig.kt` `BearerKeyConfig`, `SuperAuth` (D138) | `BearerKeyTest`, `BearerRouterTest` |
 
 **Planned** (no file exists yet; the gate is the one that must be written):
 
@@ -1496,7 +1509,6 @@ delivered capability for a promise.
 |---|---|---|
 | deploy from a directory or ZIP | Phase 2, operator picks the file | `LocalSourceTest` |
 | deploy from an operator-supplied HTTPS URL | Phase 2, new `Dxx` for the outbound call | `HttpSourceTest` |
-| health-gated cutover, one-action rollback | Phase 2 | `DeployIntegrationTest` |
 | serve a static directory | Phase 2 | `StaticHostTest` |
 | server-wide encrypted backup and verified restore | Phase 5 | `BackupRoundTripTest` |
 | registry and heartbeat across devices | Phase 4 | `NodeRegistryTest` |
@@ -1509,7 +1521,8 @@ delivered capability for a promise.
 24/7 uptime or any uptime percentage (Android may kill, throttle or vendor-kill —
 §H.6); guaranteed execution with the screen off; running untrusted code safely
 (one UID — §P.7); multi-tenant isolation (same); Docker or containers (no
-namespaces without root); public reachability behind CGNAT (§L.5); TLS in-process
+namespaces without root); inbound reachability behind CGNAT — any public path is
+initiated outbound by the device (§L.5, D137); TLS in-process
 (D47, deliberate); dynamic plugin loading (S5-R020, deliberate); WebSocket
 proxying (D46; `501` says so); custody, signing, balances, settlement (D1, D43);
 push notifications without a cloud (FCM is a cloud dependency — SSE while
@@ -1792,7 +1805,9 @@ repeat on a vendor ROM known for task killers; measure memory for 24 h; check a
    a platform property, not an implementation gap.
 3. **No TLS in-process** (D47) — plaintext without a terminator, and the docs say
    so.
-4. **No public reachability behind CGNAT** (§L.5).
+4. **No inbound reachability behind CGNAT** — a public URL needs an outbound
+   tunnel or relay the operator configures; the phone is never dialled (§L.5,
+   D137).
 5. **Release signed with a committed test key** until Phase 6 (D4, D38):
    installable, updatable, not proof of publisher identity.
 6. **Node is the only measured runtime**; everything else in §I is a plan with a

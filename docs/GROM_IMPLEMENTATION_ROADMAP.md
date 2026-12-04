@@ -39,6 +39,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1AA — a release is proven before it is relied on** | **done** | `apps/HealthGate.kt` — a pure decision with the four outcomes of §G.4: `PASSED` on two consecutive successes within the grace, `FAILED` when the process exits while the gate is open, `TIMED_OUT` when the grace ends with no answer (the never-up case) and `UNSTABLE` when it answered but never twice in a row (the flake case); `HealthGateRunner` drives it from a probe with an injected clock and sleep, so the loop is tested without a socket; `apps/AppProbe.kt` is the single loopback GET that the gate and the watchdog share; `AndroidAppManager.prove()` measures a running program and records the verdict in `status()`, and `createRelease(requireGate = true)` stores a release only when the gate passed (`stored = false` plus a stable code otherwise); `GET /v1/apps/{id}/gate` (`apps.read`) and the operator's `POST /grom/v1/apps/gate`; D135, S5-R068 |
 | **1AB — a deploy proves the candidate before it replaces anything** | **done** | `apps/DeployTransaction.kt` (`AppDeploy`) owns the order of §G.4's steps over thirteen injected effects, so no socket, process or file lives in the decision; `ReleaseStore` grew `promote` (rename only), `publish` (`proven`, then `previous`, then `current` last), `install` (materialise a release into `app/`) and `restorePrevious`/`discardPrevious` (the one-generation undo, which is what lets a **first** deploy roll back), with `commit` = `promote` + `publish`; `AppLauncher.build` takes a `codeDir`, so the candidate is launched from `releases/<version>.staging/` on a temporary port that is never remembered in `ports`; `AndroidAppManager.deploy()` runs the candidate gate, the swap and the stable gate without holding the manager's lock, records the stable verdict for `status()`/`GET …/gate`, and rolls the parked code back when the stable start, the stable gate or the pointer write fails; `POST /grom/v1/apps/deploy` is operator-only and there is no data-plane deploy route; D136, S5-R069 |
 | **1AC — a public HTTPS address, and a key an ordinary app can send** | **done** | `ssh/SshTarget.kt` gained a provider (`vps` behaves exactly as before; `pinggy` asks for port **0** on the wildcard and derives its user name from an optional sealed token); `ssh/TunnelSession.kt` is the only file that opens a session channel and is reached only for an edge; `ssh/PublicUrl.kt` parses the address the edge prints (matched by scheme, HTTPS first, the edge's own pages excluded) and its stated lifetime; `ssh/PublicTunnelSchedule.kt` renews two minutes before the stated end with a bounded backoff; `SshTunnelManager` reports `publicUrl`/`expiresAtMs`/`assignedPort` per tunnel, and `/v1/status` offers a single top-level address only when exactly one tunnel is live. `SuperServerConfig` gained a **static bearer key** that stores only `secretSha256`, and `SuperAuth` maps it to a *scoped* principal limited to `PEER_GRANTABLE`, so `Authorization: Bearer ...` reaches the same routes a paired device may use. D137, D138, S5-R070, S5-R071 |
+| **1AD — the audit that found real defects, and their fixes** | **done** | nineteen defects were found by reading the shipped tree and fixed: `PublicUrl` overflowed `value * factor` into a negative "measured" lifetime (checked before multiplying) and ranked addresses case-sensitively while the matcher was case-insensitive; `TunnelSession` leaked a registered channel when `open`/`verify` threw; `BannerCapture` wrote to one buffer from two pump threads without a monitor; `SshTunnelManager` had a dead `TunnelInfo`, refused an edge on a missing Ed25519 key it never uses, wrote `SHA256:unavailable` as a pin, cleared a **new** tunnel on a **stale** session's close callback, and reported `HOST_KEY_MISMATCH` only when a fingerprint existed; `SshTargetStore` let `token` override `clearToken`; `SuperServerConfig` silently dropped an unknown bearer scope instead of refusing it; `ReleaseStore.publish` left `proven=true` after a failed pointer write and `rollback` left `app/` unnamed after a failed `previous` write, both now undone; `GromActivity` showed a bearer secret after a **failed** persist, treated an edge target as having a saved password, and omitted `publicUrl`/`expiresAtMs` from the row signature so a renewal could not repaint. D139, S5-R072 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
 | **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the twelve `/grom/v1/apps/*` control routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB. Still missing: dependency installation, the sources that produce a candidate (T-12/T-13), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -46,19 +47,21 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.35.0` (versionCode 37). **Phase 1AC** (D137, D138) is
-released as `v0.35.0` and described in §15. The fifteen gates in
-`tools/run-gates` are the baseline; every phase below adds tests, not gates that
-replace them.
+Current version: `0.36.0` (versionCode 38). **Phase 1AD** (the forensic audit of
+1AC, D139) is released as `v0.36.0` and described in §16; it changes no
+capability and adds no route. The fifteen gates in `tools/run-gates` are the
+baseline; every phase below adds tests, not gates that replace them.
 
-**Phases 1AA (T-04), 1AB (T-11) and 1AC are released as `v0.33.0`, `v0.34.0`
-and `v0.35.0`.** They are described in §13, §14 and §15. "Done" on a row means
-the code and its JVM tests are in the tagged tree and the release workflow built
-and published both APKs — not that anything was measured on a physical phone
-(B2). For 1AC specifically, the live edge was exercised from this environment:
-handshake, authentication, the port-0 assignment, the banner, the host key and a
-request carried end to end through the tunnel were measured (D137). The renewal
-moment of a full 60-minute session and everything on a physical device were not.
+**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138) and 1AD are released as
+`v0.33.0`, `v0.34.0`, `v0.35.0` and `v0.36.0`.** They are described in §13–§16.
+"Done" on a row means the code and its JVM tests are in the tagged tree and the
+release workflow built and published both APKs — not that anything was measured
+on a physical phone (B2). For 1AC specifically, the live edge was exercised from
+this environment: handshake, authentication, the port-0 assignment, the banner,
+the host key and a request carried end to end through the tunnel were measured
+(D137). Delivery was not reproducible later the same day, and that is stated in
+§15.3 rather than smoothed over. The renewal moment of a full 60-minute session
+and everything on a physical device were not measured.
 
 **The next concrete action** is still **T-12/T-13, the sources that produce a
 candidate**, because T-11 now consumes one: a deploy reads
@@ -67,8 +70,9 @@ nothing put it there. Until T-12 (a local directory or ZIP through the system
 picker) or T-13 (an HTTPS archive) exists, the transaction is reachable only by an
 operator or a test that stages the tree by hand. T-16/T-17, T-03 and T-11 landed
 as 1Y, 1Z and 1AB; 1AC added the public URL and the static bearer key (D137,
-D138) and is released as `v0.35.0`. T-05, T-06 and T-07 still have no file, and §4
-records what that means for closing 1B. §9–§15 below record exactly what landed,
+D138) and is released as `v0.35.0`; 1AD audited both and fixed the defects it
+found (D139) in `v0.36.0`. T-05, T-06 and T-07 still have no file, and §4
+records what that means for closing 1B. §9–§16 below record exactly what landed,
 what is deliberately still open, and why.
 
 ---
@@ -1061,7 +1065,7 @@ Tasks closed, each mapped to the class that actually exists:
 | T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 156), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 157), `docs/APPS.md`.
 
 ---
 
@@ -1090,12 +1094,12 @@ Still open, and why:
 
 | Gap | Why it is still open |
 |---|---|
-| **Per-program public exposure beyond the gateway** | T-16/T-17 are landed (D133): a program is reachable through `/v1/apps/{id}/proxy/*` for a caller holding `apps.call`. What is not built is a *name* in front of it — which program on which hostname for which client — and that needs the release store and an operator decision, so the SSH tunnel or a relay remains the way the world reaches the data plane |
+| **Per-program public exposure beyond the gateway** | T-16/T-17 are landed (D133): a program is reachable through `/v1/apps/{id}/proxy/*` for a caller holding `apps.call`. What is not built is a *name* in front of it — which program on which hostname for which client. The release store that would name a version landed as T-03 (`v0.32.0`), but there is still no hostname or per-program authorisation model, so the SSH tunnel or a relay remains the way the world reaches the data plane |
 | Dependency installation | no `npm` on the device; programs ship `node_modules` |
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 156), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 157), `docs/APPS.md`.
 
 ---
 
@@ -1139,7 +1143,7 @@ hostname for which client) — the tunnel or a relay remains how the world reach
 the data plane; and the deploy transaction (T-11), which landed as phase 1AB (§14)
 in, now has a gate (T-04, §13), and still has no source (T-12/T-13).
 
-Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 156), `GatewayTest` (15
+Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 157), `GatewayTest` (15
 cases against a real loopback program), `AppsRouterTest` (13 cases), `docs/APPS.md`
 §5.4a, `docs/specs/S5-super-server.md` S5-R066.
 
@@ -1198,7 +1202,7 @@ pointers are flipped, and the program is started again. No network, no compiler.
 A start that fails after the swap is reported **beside** the rollback, not folded
 into it: the version did change, and hiding that would hide which one is on disk.
 
-Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 156), `ReleaseStoreTest`
+Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 157), `ReleaseStoreTest`
 (34 cases on the JVM, 23 when 1Z landed), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
 (13 cases), `RouterTest` (`AppsRoutesTest` adds the three control-plane routes),
 `docs/APPS.md` §5.4a, `docs/specs/S5-super-server.md` S5-R067.
@@ -1257,7 +1261,7 @@ changes. The streak, not the running total, is what passes the gate.
 landed as **1AB** (§14); the sources that produce a candidate (T-12/T-13); a UI
 action for `prove`/`requireGate`; and any measurement on a physical phone.
 
-Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 156), `HealthGateTest`
+Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 157), `HealthGateTest`
 (15 cases), `HealthGateRunnerTest` (6 cases), `AppProbeTest` (6 cases against a
 real loopback `ServerSocket`), `AppHealthGateManagerTest` (7 cases, three of them
 exercising a real spawn, and one of those answering it on the port the manager
@@ -1383,25 +1387,41 @@ An ordinary app can do neither — it has a URL field and an API-key field.
 
 ### 15.3 What is proven here, and what is not
 
-**Proven on the JVM:** the parser (14 cases), the wait loop (5), the schedule
-(6), the bounded capture (4), the store's provider/port/token rules (8 new), the
-filter's destination rule (1), the bearer key (15) and its routing consequence
-(6) — 59 new cases. `tools/test-policy` has **156** checks; #149–#156 pin the one-session-channel
-rule, the recorded assigned port, the sealed token, port 0, the renewal schedule,
-the scoped principal, the digest-only storage and the single public address.
+**Proven on the JVM:** the parser (16 cases), the wait loop (5), the schedule
+(6), the bounded capture (5), the store's provider/port/token rules (9 new), the
+store's refused-rollback and failed-publish undo (2 new), the filter's
+destination rule (1), an edge target end to end (1), the bearer key (15) and its
+routing consequence (6) — 66 new cases (the module total goes from 1556 at
+v0.34.0 to 1622). `tools/test-policy` has **157**
+checks; #149–#157 pin the one-session-channel rule, the recorded assigned port,
+the sealed token, port 0, the renewal schedule, the scoped principal, the
+digest-only storage, the single public address and the capture's monitor (the one
+object two pump threads write to).
 
-**Measured against the live edge (2026-12-02), and what still is not.** The edge
-was reachable from this environment: the handshake, `auth+http` authentication,
-a port-0 forward with an assigned port, the banner (two HTTPS addresses, a stated
-60-minute lifetime and the dashboard address the parser drops), the RSA host key
-(`sha256` Base64 `7208O3+gtzwdBVNHCUy9fy4m3EhTLmittcKYEDOnIq8=`) and a **request
-carried end to end** — `HTTP 200`, the loopback program's body, and the program's
-own log line — were all observed, with a forwarding filter that mirrors
-`SshForwardingPolicy`. What is **not** measured: the renewal moment of a real
-60-minute session (the schedule is unit-tested, the fifty-eight-minute behaviour
-is not), address stability across renewals, background survival under Doze, and
-any physical phone. The first thing to do on a phone is connect once and read the
-row.
+**Measured against the live edge (2026-12-02, re-checked 2026-12-03), and what
+still is not.** The edge was reachable from this environment: the handshake,
+`auth+http` authentication, a port-0 forward with an assigned port, the banner
+(two HTTPS addresses, a stated 60-minute lifetime and the dashboard address the
+parser drops), the RSA host key (`sha256` Base64
+`7208O3+gtzwdBVNHCUy9fy4m3EhTLmittcKYEDOnIq8=`) and a **request carried end to
+end** — `HTTP 200`, the loopback program's body, and the program's own log line
+— were all observed, with a forwarding filter that mirrors
+`SshForwardingPolicy`. On 2026-12-03 a request reached the loopback program
+again (logged `HIT path=/grom-policy-today`), and the captured banner fed to the
+real `PublicUrl` selected the HTTPS address and read 3,600,000 ms.
+
+**Delivery is not reproducible on demand.** Later on 2026-12-03 the same probe
+still handshook, authenticated, took an assigned port and read the banner, but a
+request to the issued address never arrived: TLS to
+`https://<id>.run.pinggy-free.link` was reset by the peer and
+`https://<id>.free.pinggy.net` did not resolve. No cause is claimed. The forward,
+the assignment and the banner — the parts Grom implements — are what was
+exercised; whether a session carries traffic is confirmed on a phone.
+
+What is **not** measured: the renewal moment of a real 60-minute session (the
+schedule is unit-tested, the fifty-eight-minute behaviour is not), address
+stability across renewals, background survival under Doze, and any physical
+phone. The first thing to do on a phone is connect once and read the row.
 
 ### 15.4 What is still open
 
@@ -1411,4 +1431,82 @@ row.
 3. **UDP** — not reachable through a session channel; the edge's CLI does it, the
    SSH protocol does not.
 4. **Per-key limits** — no expiry, no per-key rate limit, no scope editor.
-5. **B2** — no physical phone, so `androidTest` is still empty.
+5. **Rate limiting is per tunnel, not per client** — a request that arrives through
+   the forward has the loopback source address, so every client behind the public
+   URL shares one request bucket and one failed-login lockout. No forwarded
+   address header is read. `docs/SSH-BRIDGE.md` §7b states the consequence.
+6. **B2** — no physical phone, so `androidTest` is still empty.
+
+---
+
+## 16. The audit of 1AC: nineteen real defects, and the limits it did not move (D139)
+
+Phase **1AD**, released as `v0.36.0`. This phase adds no capability, no route and
+no dependency. It is the tree read again after it shipped, and it changed three
+kinds of thing: defects in the 1AC code, defects in the release store that only a
+failure-injection test reaches, and statements in these documents that described
+behaviour the code did not have.
+
+### 16.1 What was wrong, and why the fix is the fix
+
+| Defect | File | What went wrong | Fix |
+|---|---|---|---|
+| The lifetime check ran **after** the multiply | `ssh/PublicUrl.kt` | `value * factor` wraps; a negative product passes `> MAX_LIFETIME_MS` and becomes a "measured" lifetime | refuse when `value > MAX_LIFETIME_MS / factor`, before multiplying |
+| Case-insensitive match, case-sensitive ranking | `ssh/PublicUrl.kt` | `HTTPS://` was recognised and then never preferred | `regionMatches(..., ignoreCase = true)` in all three places |
+| `rank()` was O(n²) | `ssh/PublicUrl.kt` | `seen.indexOf` as a tie-breaker over every address in a banner | one integer key; `sortedWith` is stable |
+| A failed `open` leaked a channel | `ssh/TunnelSession.kt` | the channel is registered before `open`/`verify`; a throw left it open | close the created channel in `catch` |
+| Two pump threads, one buffer, no monitor | `ssh/TunnelSession.kt` | stdout and stderr are pumped on separate threads into one `StringBuilder`; the address could be lost or torn | `@Synchronized` writes through one `appendByte`; check 157 pins it |
+| `TunnelInfo` | `ssh/SshTunnelManager.kt` | eleven fields, zero references | removed |
+| An edge refused on Ed25519 it never uses | `ssh/SshTunnelManager.kt` | the key preflight ran for every `auth = KEY` target | skipped for `isPublicTunnel()` |
+| `SHA256:unavailable` could be pinned | `ssh/SshTunnelManager.kt` | an unobserved key was written as the target's expectation and locked it forever | pin only an observed key |
+| A stale close cleared a newer tunnel | `ssh/SshTunnelManager.kt` | the callback removed by `target.id`, so a renewal's predecessor could delete its successor | identity check (`gone.session !== closed`) and remove the specific entry |
+| `HOST_KEY_MISMATCH` only when printed | `ssh/SshTunnelManager.kt` | the verdict was tied to whether a fingerprint existed | verdict first, fingerprint after |
+| `token` beat `clearToken` | `ssh/SshTargetStore.kt` | clearing and setting in one update kept the token | the clear wins |
+| An unknown scope was dropped silently | `superserver/SuperServerConfig.kt` | a key quietly lost a permission instead of the configuration being refused | preserve it; `decodedScopes()` returns `null` → `BAD_BEARER_SCOPE` |
+| `publish` left a false `proven = true` | `apps/ReleaseStore.kt` | metadata written before the pointers; a failed `current` write left a gate claim | restore the previous metadata on refusal |
+| A refused `rollback` left `app/` unnamed | `apps/ReleaseStore.kt` | the swap precedes the pointer writes; a failure left code the store did not name running | restore `previous` **and** reinstall `app/` from `current` |
+| A pointer write had a window with no file | `apps/ReleaseStore.kt` | `delete()` then `renameTo()` | rename over the existing file, `copyTo` fallback |
+| A secret shown after a failed write | `GromActivity.kt` | the one-time key was displayed even when persisting failed | `persistSuperConfig` returns `Boolean`; show the secret only on success |
+| An edge looked like it had a password | `GromActivity.kt` | empty password accepted for a VPS, refused after the dialog closed | edge targets are not treated as having a stored secret |
+| The row ignored the address | `GromActivity.kt` | `publicUrl`/`expiresAtMs` were not in the repaint signature | both are |
+| A comment described the wrong renewal order | `ssh/PublicTunnelSchedule.kt` | said the new session starts before the old ends; the code closes the old first | the comment and D137 rule 4 state the gap |
+
+### 16.2 Proven here
+
+**On the JVM:** the parser (16 cases), the wait loop (5), the schedule (6), the
+bounded capture (5, including a two-writer race driven by a `CountDownLatch`),
+the store's provider/port/token rules (9 new), the release store's refused-write
+undo (2 new, with failing-point injection), the filter's destination rule (1), an
+edge target end to end (1), the bearer key (15) and its routing consequence (6)
+— **66 new cases** since `v0.34.0` (1556 → 1622). `tools/test-policy` has
+**157** checks; the audit added #157 for the capture's monitor.
+
+**Against the live edge (host only):** the handshake, `auth+http`
+authentication, a port-0 forward with an assigned port, the banner (two HTTPS
+addresses, a stated 60-minute lifetime and the dashboard address the parser
+drops), the RSA host key and a request carried end to end are recorded in §15.3.
+Delivery was **not** reproducible on demand later the same day, and §15.3 says
+so; no cause is claimed.
+
+### 16.3 Not proven, and unchanged by this phase
+
+1. **No physical phone** — `androidTest` is still empty (B2). The screen, Keystore
+   sealing on the device, Doze and background survival are unmeasured.
+2. **No real renewal moment** — the schedule is a tested pure function; the
+   fifty-eighth minute of a real session was not observed.
+3. **No real second application** — `Server URL + API Key` is proven by
+   `BearerRouterTest` on the JVM, not by a client.
+4. **Delivery through the edge is not reproducible on demand** from this
+   environment — the one thing a phone must confirm first.
+5. **Policy check 157 is narrow** — it pins `@Synchronized` plus `appendByte`.
+   An equivalent implementation that synchronises explicitly would fail it. That
+   is a deliberate, documented cost, not a defect.
+6. **The bearer key has no scope editor, expiry or per-key limit** — it is issued
+   with the grantable set and revoked by deletion.
+
+### 16.4 What is still open
+
+Unchanged from §15.4: **T-12/T-13** first, because T-11 has no candidate source;
+a stable address needs the paid tier or the operator's own VPS; UDP is not
+reachable through a session channel; rate limiting is per tunnel because the
+forward's source is loopback; and **B2** is still the measurement that matters.

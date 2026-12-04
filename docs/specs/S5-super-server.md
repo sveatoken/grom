@@ -748,3 +748,29 @@ with a static key, and such a key MUST NOT be an operator credential.
   answer as no credential at all.
 - The connect document MUST advertise `bearer` only when at least one enabled key
   exists.
+
+### S5-R072 — a partial write leaves no false claim (D139)
+
+A deploy, a rollback or a tunnel that fails part-way MUST NOT leave state that
+asserts a step which did not happen.
+
+- A release MUST NOT retain `proven = true` if the pointer that would make it
+  current was not written; the metadata from before the attempt MUST be restored.
+- A refused rollback MUST restore the `previous` pointer **and** the code in
+  `app/`, so the launcher never runs a release the store does not name.
+- A pointer file MUST be replaced through a staging name and a single rename,
+  with a copy fallback, and MUST NOT pass through a state in which it does not
+  exist.
+- A host key that was never observed MUST NOT be pinned; an unavailable
+  fingerprint MUST NOT be written as a target's expectation.
+- A close callback from a replaced session MUST NOT remove a newer session for
+  the same target.
+- A token clear and a token value in the same update MUST be resolved in favour
+  of the clear.
+- A bearer configuration containing a scope that cannot be decoded MUST be
+  refused as `BAD_BEARER_SCOPE`, not accepted with the scope silently dropped.
+- A stated session lifetime MUST be refused rather than computed when the
+  arithmetic would overflow.
+- An SSH channel registered on a session MUST be closed if it fails to open.
+- Bytes delivered by two pump threads MUST be appended to the capture under one
+  monitor.

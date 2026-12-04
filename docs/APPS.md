@@ -254,11 +254,14 @@ was added. They live on the **control plane** (loopback only), like every other
 `/grom/v1/*` route — a hosted program is administered from the phone, never from
 the network.
 
-The same actions are on the Binder surface as API 13 (`appsStatusJson`,
+Seven of these actions are on the Binder surface as API 13 (`appsStatusJson`,
 `appsActionJson`, `appsInstallJson`, `appsLogsJson`, `appsBackupJson`,
 `appsBackupsJson`, `appsRestoreJson`), every one of them through
-`requireSameSigner()`. `Meni → Hosted apps` is a view of that surface: the
-lamps come from the published document, and an action is one exact word.
+`requireSameSigner()`. The five release/deploy routes (`releases`, `release`,
+`rollback`, `gate`, `deploy`) have **no** Binder method and no menu button; a
+Binder method for them would be API 14, and it does not exist. `Meni → Hosted
+apps` is a view of the Binder surface: the lamps come from the published
+document, and an action is one exact word.
 
 The section itself decides nothing. `AppsModel` maps `(state, health)` to a lamp
 and refuses to make "the port is open" look like "it works": a running program
@@ -409,6 +412,12 @@ staging tree, deleted. A failure after `INSTALL` leaves the promoted release on
 disk with `proven = false` — retention never prunes an unproven release, and the
 release list shows it, so "we tried this version and it did not pass" is
 answerable later. The pointers never move for an unproven release.
+
+The table above is about **returned** failures, which the transaction undoes. A
+process death between `INSTALL` and `PUBLISH` is different: `app/` already holds
+the new code, so the launcher restarts on that code while `current` still names
+the old release and the new one stays unproven. The operator sees it in the
+release list and can `activate` it or roll back; no pointer moved by itself.
 
 **Rollback on failure is a file operation**, not a rebuild: the code that was
 replaced is parked at `app.old` for the length of one deploy and put back through
