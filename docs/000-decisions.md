@@ -3525,3 +3525,72 @@ OpenSSH server, or with the operator's own VPS. The provider gap is proven on th
 JVM by removing the provider; the other two are proven by reading the path, not
 by a live failure. The message a device shows after this change is the evidence
 that will name the next cause if one remains.
+
+## D142 — The address a client can actually use, and the key the SDK can actually send
+
+**ACCEPTED.** Two gaps sat either side of the same wire. On the
+server, D138 made a static bearer key a first-class credential and
+`/grom/v1/connect` began advertising `bearer`; the SDK had no credential type for
+it, so `:sdk` could talk to Grom in two ways and the server accepted three. On
+the screen, *Public access* printed `Listening on 127.0.0.1:47002` — no scheme,
+no copy, no header — while *External servers* asked for a "remote forward port"
+whose default is the same number. An operator reasonably read the two 47002s as
+one setting and looked for it on his VPS.
+
+**Decision.** One client-facing projection, and one credential in the SDK.
+
+1. **`ConnectModel` is the only place that decides whether a URL exists**
+   (`app/.../ui/ConnectModel.kt`, pure Kotlin). It projects the `super` block of
+   `/v1/status` plus the top-level `publicUrl` of `/v1/ssh/status`. A URL is
+   offered only when the chain is measured: enabled, running, not `stale`, and,
+   for a tunnel, an address the tunnel actually printed. A wildcard bind
+   (`0.0.0.0`) yields no URL because it names no address. A stopped, failed or
+   address-lost plane yields no URL even when a tunnel is up — the tunnel would
+   forward into nothing.
+2. **The card shows what an app needs, and nothing secret.** The base URL, the
+   header `Authorization: Bearer YOUR_APP_KEY`, the scopes the enabled keys
+   share, and one `curl` line. Without a key the probe is `/v1/health`, which
+   needs no credential; with one it is `/v1/status`, which does. No key, digest
+   or token is ever rendered: the card is on screen on every refresh, and a
+   secret shown once at creation must not be echoed by a status poll.
+3. **Scopes are reported honestly.** A shared set is listed; keys that differ are
+   named as differing rather than unioned; a key with no scopes says so; a scope
+   list that cannot be decoded says *that* instead of printing an unknown name as
+   a grant.
+4. **`GromCredential.AppKey(secret)` and `GromConnectClient.appKey()`** send
+   `Authorization: Bearer <secret>` on both paths the client has (`call` and
+   `aiChatStream`). Nothing is signed, which is the entire point of D138.
+5. **The two section names now say what they are for.** *External servers* is the
+   tunnel that carries this server outward (a VPS or a hosted edge); *Public
+   access* is the local API, its URL, and the key an app sends. The guide text
+   says that the forward port is chosen on the server side and is not the phone's
+   API port.
+
+**What it deliberately does not do.** No new route, no new dependency, no Binder
+method and no `API_VERSION` change (still 13); the wire `api` version does not
+move either, because the server mechanism already existed and this is the SDK
+catching up. No per-key scope editor, rotation window, expiry, QR pairing or NSD
+discovery — those remain D138's open items and were judged surplus for this pass.
+
+**Compatibility note.** `GromCredential` is a `sealed interface`; adding a
+variant is source-compatible for construction, but an exhaustive `when` in a
+consumer must gain a branch (an old binary would throw
+`NoWhenBranchMatchedException`). No consumer in this repository performs one.
+This is written in S6 §5.3 as well.
+
+**Proven here.** `ConnectModelTest` **15** cases (loopback, LAN, tunnel, stopped,
+stale, error, wildcard, key/no-key probe, differing/empty/unreadable scopes,
+tunnel-URL validation, listener-address validation, fallback to the local plane,
+empty status), `GromConnectClientTest` **+2** (app key on a normal call
+and on a streamed chat, asserting no signing headers are sent). The module
+totals go from 1623 to **1655** (`:sdk` 57 → 59, `:app` 96 → 111 per flavour).
+`tools/test-policy` grows from 157 to **160**: #158 (an address only from a
+measured status, and the model imports no `android.*`), #159 (Copy takes the URL
+and the model holds no secret field), #160 (the app key rides the bearer header on
+both SDK paths).
+
+**What this does not prove.** No physical phone, so the card's layout, the Copy
+button, the selectable text and every refresh under Doze are unmeasured. No live
+Pinggy tunnel was exercised in this pass; the card's tunnel URL comes from a
+`publicUrl` value the earlier phases measured, and the forwarding itself remains
+as unproven here as D137 recorded it. No third-party app was pointed at the URL.

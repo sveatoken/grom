@@ -4,7 +4,7 @@
 # These are the checks that cannot be expressed as a unit test because they are
 # about the shape of the tree: manifest permissions, absent symbols, headers.
 # See D1, D2, D5, D15, D18, D21, D39…D103 and S1-R002…S1-R048,
-# S5-R001…S5-R058, S6-R001…S6-R028, S8-R001…S8-R014.
+# S5-R001…S5-R058, S6-R001…S6-R038, S8-R001…S8-R014.
 #
 # The gate is intentionally a fixed count: the final line reports it.
 
@@ -1085,6 +1085,24 @@ check "the status document reports one public address, never a guess" \
 #      the same monitor the readers take.
 check "the banner capture is written under the monitor it is read under" \
   bash -c 'F=engine/src/main/java/app/grom/server/ssh/TunnelSession.kt && C=$(awk "/internal class BannerCapture/{f=1} f{print} f&&/^}$/{exit}" "$F") && printf "%s" "$C" | grep -q "private fun appendByte" && [ "$(printf "%s" "$C" | grep -c "@Synchronized")" -ge 4 ] && [ "$(printf "%s" "$C" | grep -c "override fun write")" -eq 2 ]'
+
+# 158. The connect card prints an address only when the whole chain is measured
+#      (D142). A URL shown over a stopped, failed or stale plane — or over a
+#      wildcard bind that names no address — is a client sent to nothing.
+check "the connect card offers an address only from a measured status" \
+  bash -c 'P=app/src/main/java/app/grom/server/ui/ConnectModel.kt && test -f "$P" && grep -q "fun build(" "$P" && grep -q "superBlock\[\"running\"\] == true" "$P" && grep -q "superBlock\[\"stale\"\] == true" "$P" && grep -q "if (text.startsWith(\"0.0.0.0:\")) return null" "$P" && grep -q "fun tunnelUrl(" "$P" && grep -q "fun localUrl(" "$P" && ! grep -qE "import android\." "$P" && grep -q "a stopped plane offers no address even when a tunnel printed one" app/src/test/java/app/grom/server/ui/ConnectModelTest.kt'
+
+# 159. The Copy action copies the URL and nothing else (D142). The card is on
+#      screen on every refresh, so a path that could reach a key or a token
+#      would turn a convenience button into a credential leak.
+check "copying the connect URL never copies a secret" \
+  bash -c 'A=app/src/main/java/app/grom/server/GromActivity.kt && F=$(awk "/private fun copyConnectUrl\(\)/{f=1} f&&/private fun /&&!/copyConnectUrl/{exit} f{print}" "$A") && printf "%s" "$F" | grep -q "copyText(url, R.string.toast_url_copied)" && ! printf "%s" "$F" | grep -q "secret" && P=app/src/main/java/app/grom/server/ui/ConnectModel.kt && grep -q "const val KEY_PLACEHOLDER" "$P" && grep -q "const val BEARER_HEADER" "$P" && ! grep -qE "val secret|secret:" "$P"'
+
+# 160. An app key rides the bearer header on every path the SDK can take
+#      (S6-R037, D138). A branch that fell through to signing would be refused
+#      by the server for a reason the app could not see.
+check "the SDK sends an app key as a bearer header on every path" \
+  bash -c 'C=sdk/src/main/java/app/grom/sdk/connect/GromConnectClient.kt && [ "$(grep -cF "is GromCredential.AppKey -> headers[\"Authorization\"] = \"Bearer \${credential.secret}\"" "$C")" -eq 2 ] && grep -qF "data class AppKey(val secret: String) : GromCredential" "$C" && grep -qF "fun appKey(secret: String): GromCredential = GromCredential.AppKey(secret)" "$C" && T=sdk/src/test/java/app/grom/sdk/connect/GromConnectClientTest.kt && grep -q "an app key is sent as the bearer header the server accepts" "$T" && grep -q "an app key on a streamed chat uses the same bearer header" "$T"'
 
 echo
 TOTAL=$((PASS + FAIL))

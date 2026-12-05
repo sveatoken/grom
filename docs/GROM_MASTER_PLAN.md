@@ -1571,9 +1571,13 @@ is released as `v0.36.0`. Phase 1AE (D141) fixed three defects on the SSH
 *Test connection* path — the EdDSA provider is now registered for every
 authentication method, a thrown Binder call names its reason, and `sshConnect`/
 `sshVerify` map an `ApiException` instead of letting it escape; it is released
-as `v0.37.0`. The roadmap's §1 names T-12/T-13 (the deploy sources) as the next
-concrete action, because the transaction of phase 1AB consumes a candidate that
-nothing in the tree produces yet.
+as `v0.37.0`. Phase 1AF (D142) closed the two ends of the wire D138 left open: the
+*Public access* card now shows the one URL a client can actually use (with the
+bearer header, the shared scopes, one `curl` line and a **Copy server URL** row),
+and `:sdk` gained `GromCredential.AppKey`, so it can send what the server accepts;
+it is released as `v0.38.0`. The roadmap's §1 names T-12/T-13 (the deploy sources)
+as the next concrete action, because the transaction of phase 1AB consumes a
+candidate that nothing in the tree produces yet.
 
 Gate: `tools/run-gates` **15/15**, plus `AppSpecTest`, `AppPortsTest`,
 `AppSupervisorTest`, `AppSecretsTest` and `PairingTest`, plus the

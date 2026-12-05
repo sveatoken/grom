@@ -18,6 +18,7 @@ limits). This document describes how a *client* behaves.
 GET  /grom/v1/connect          → how to authenticate, which scopes exist, which paths
 POST /v1/auth/login            → password  → session token
 (signed requests)              → Ed25519   → no token at all
+Authorization: Bearer <key>    → app key   → no login and no signature
 GET  /v1/plugins               → services and their callable ops   (services.read)
 POST /v1/plugins/{id}/rpc      → call one op                       (services.call)
 GET  /v1/status                → measured status                   (status.read)
@@ -93,6 +94,8 @@ Anonymous:
 With a valid credential the same document adds:
 
 * `principal` = `{"kind":"peer","nodeId":"…"}` or `{"kind":"operator"}`;
+  an app key (S6-R037) also lands as `peer`, with
+  `nodeId = "key:<keyId>"` — it is a scoped client, never the operator;
 * `capabilities` = the scope names this caller may exercise;
 * `services.listed` = `true` when the caller holds `services.read` (or is an
   operator), and `services.items` then contains one object per service:
@@ -144,7 +147,9 @@ HTTP MUST NOT use the Binder API number, and vice versa.
 
 ## 5. Authentication
 
-Two mechanisms exist and `auth.methods` says which are live on this server.
+Three mechanisms exist (D138) and `auth.methods` says which are live on this
+server. It is a subset of `password`, `key` and `bearer`, and a mechanism that
+would refuse every caller is never listed.
 
 ### 5.1 Password → session
 
@@ -193,17 +198,72 @@ by the signature over the canonical string. At grant time the operator pastes a
 public key and the server derives its key id, so a client cannot register a
 record under another device's id.
 
+### 5.3 App key → static bearer (D138)
+
+Some third-party apps have exactly two fields: *Server URL* and *API Key*. They
+cannot run a login exchange and cannot sign a canonical string. An **app key** is
+that second field.
+
+### S6-R037
+An app key is created on the phone (*Public access* → *App API keys*) by the
+operator, shown **once**, and stored only as a SHA-256 digest. The client sends
+it verbatim:
+
+```
+Authorization: Bearer <key>
+```
+
+This is the same header field a session token uses (S6-R011); the server tells
+them apart by lookup, not by shape. An app key is accepted when `auth` is `KEY`
+or `BOTH`; in `PASSWORD` mode it is refused like Ed25519. It is a **credential
+without a signer**: there is nothing to sign and no login, which is the entire
+reason it exists.
+
+### S6-R038
+An app key is a scoped client, never the operator. It authenticates as
+`Principal.Peer` with `nodeId = "key:<keyId>"`, and `capabilities` contains only
+the scopes chosen when it was issued, limited to the grantable set (S6-R016):
+`status.read`, `config.read`, `services.read`, `services.call`, `ai.read`,
+`ai.chat`, `apps.read`, `apps.call`. It therefore cannot use `apps.control`, the
+event stream, logout, pairing or any control-plane route.
+
+* **No expiry.** Unlike a session token it does not time out; the operator ends
+  it by deleting the key. The next request then answers `401 UNAUTHORIZED` — the
+  same code as any other absent credential, because a distinct code would confirm
+  a key once existed.
+* **No rotation window.** Two keys may be enabled at once, which is what a
+  rotation looks like: issue the new one, move the client, delete the old one.
+* **No separate limiter.** Requests share the data plane's per-client limiter
+  (S5); a key is not a way around it.
+* **Never in status or export.** Only `keyId`, `label` and the scope list are
+  written; the secret and its digest stay out of `/v1/status`, `/v1/config` and
+  the audit log (the audit actor is `bearer:<keyId>`).
+
+**SDK compatibility.** `GromCredential` is a `sealed interface`
+(`app.grom.sdk.connect`), and this document adds
+`GromCredential.AppKey(secret)` plus the `appKey(secret)` factory. Adding a
+variant is source-compatible for code that *constructs* credentials, but an
+exhaustive `when` over `GromCredential` in a consumer must gain a branch or it
+stops compiling; an already-compiled such `when` would throw
+`NoWhenBranchMatchedException` at runtime. No consumer in this repository does
+that. The wire `api` version does not change: this is an SDK convenience for a
+server mechanism that already existed, not a protocol addition.
+
 ## 6. Granting a client access
 
 ### S6-R015
-A client gets **scopes**, never an operator key. The operator grants them by
-trusting the client's public key on the phone:
+A client gets **scopes**, never an operator key. The operator grants them in one
+of two ways:
 
-* Grom → **Devices** → **Trust a key**;
-* paste the client's base64 public key, choose scopes, confirm.
+* a client that can sign: Grom → **Devices** → **Trust a key** — paste the
+  client's base64 public key, choose scopes, confirm. The client then signs
+  requests with that key. There is no code to exchange and no auto-approval: the
+  operator sees the key and the scopes (D77);
+* a client that can only send one header: *Public access* → *App API keys* →
+  **Create key** (S6-R037). The secret is shown once; the scopes are the
+  grantable set.
 
-The client then signs requests with that key. There is no code to exchange and no
-auto-approval: the operator sees the key and the scopes (D77).
+Either way the grant is a scope list, and the client is a `peer`.
 
 ### S6-R016
 The available scopes are:
@@ -341,6 +401,15 @@ for (service in authenticated.services) {
 
 // 4. Call a published op.
 val answer = client.rpc(session, "agent", "kv.put", mapOf("key" to "hello", "value" to "world"))
+```
+
+An app that holds a static key instead of a password or a signer uses the same
+client with one line changed:
+
+```kotlin
+// The key the operator issued on the phone (S6-R037). Nothing is signed.
+val appKey = client.appKey(apiKeyFromSettings)
+val authenticated = client.connect(appKey)
 ```
 
 `examples/connect` is the compiled, tested version of this flow; the engine test

@@ -41,6 +41,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1AC — a public HTTPS address, and a key an ordinary app can send** | **done** | `ssh/SshTarget.kt` gained a provider (`vps` behaves exactly as before; `pinggy` asks for port **0** on the wildcard and derives its user name from an optional sealed token); `ssh/TunnelSession.kt` is the only file that opens a session channel and is reached only for an edge; `ssh/PublicUrl.kt` parses the address the edge prints (matched by scheme, HTTPS first, the edge's own pages excluded) and its stated lifetime; `ssh/PublicTunnelSchedule.kt` renews two minutes before the stated end with a bounded backoff; `SshTunnelManager` reports `publicUrl`/`expiresAtMs`/`assignedPort` per tunnel, and `/v1/status` offers a single top-level address only when exactly one tunnel is live. `SuperServerConfig` gained a **static bearer key** that stores only `secretSha256`, and `SuperAuth` maps it to a *scoped* principal limited to `PEER_GRANTABLE`, so `Authorization: Bearer ...` reaches the same routes a paired device may use. D137, D138, S5-R070, S5-R071 |
 | **1AD — the audit that found real defects, and their fixes** | **done** | nineteen defects were found by reading the shipped tree and fixed: `PublicUrl` overflowed `value * factor` into a negative "measured" lifetime (checked before multiplying) and ranked addresses case-sensitively while the matcher was case-insensitive; `TunnelSession` leaked a registered channel when `open`/`verify` threw; `BannerCapture` wrote to one buffer from two pump threads without a monitor; `SshTunnelManager` had a dead `TunnelInfo`, refused an edge on a missing Ed25519 key it never uses, wrote `SHA256:unavailable` as a pin, cleared a **new** tunnel on a **stale** session's close callback, and reported `HOST_KEY_MISMATCH` only when a fingerprint existed; `SshTargetStore` let `token` override `clearToken`; `SuperServerConfig` silently dropped an unknown bearer scope instead of refusing it; `ReleaseStore.publish` left `proven=true` after a failed pointer write and `rollback` left `app/` unnamed after a failed `previous` write, both now undone; `GromActivity` showed a bearer secret after a **failed** persist, treated an edge target as having a saved password, and omitted `publicUrl`/`expiresAtMs` from the row signature so a renewal could not repaint. D139, S5-R072 |
 | **1AE — the SSH check explains itself, and EdDSA is there before the handshake** | **done** | a report of "Test connection says *failed*" exposed three defects on the same path, none of them about the operator's VPS: `SshKeys.ensureProvider()` is now called by `SshTunnelManager.open()` before the client is built, so a **password** target can verify an `ssh-ed25519` host key (previously the CC0 provider was registered only as a side effect of the key path, and a stock OpenSSH server offers Ed25519 by default); `sshRun` keeps the thrown exception instead of discarding it through `getOrNull()`, so the screen names the reason (`ssh_err_call`) rather than reporting "SSH: failed"; and `sshConnect`/`sshVerify`, the only two SSH methods that let an `ApiException` escape over Binder, now map it to `GROM_E_<code>` like their siblings. D141, S5-R073 |
+| **1AF — a client can be told how to connect, and the SDK can do what the server offers** | **done** | `app/.../ui/ConnectModel.kt` (new, pure Kotlin) is the only place that decides whether a client-facing URL exists at all: a live tunnel's measured `https` address first, then the measured `host:port` for loopback/LAN, and **no** URL over a stopped, failed or stale plane, or a wildcard bind; the *Public access* card shows that URL, the `Authorization: Bearer YOUR_APP_KEY` header, the scopes the enabled keys share, one `curl` line and a **Copy server URL** row that copies the URL and nothing else; `sdk/.../GromConnectClient.kt` gained `GromCredential.AppKey(secret)` and `appKey(secret)`, and both `call` and `aiChatStream` send the bearer header; S6's "two mechanisms" became three; the *External servers* / *Public access* subtitles and guides now say which one is the tunnel and which one is the local API. D142, S6-R037, S6-R038 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
 | **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the twelve `/grom/v1/apps/*` control routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB. Still missing: dependency installation, the sources that produce a candidate (T-12/T-13), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -48,15 +49,15 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.37.0` (versionCode 39). **Phase 1AE** (the three defects behind
-"Test connection says *failed*", D141) is released as `v0.37.0` and described in
-§17; it changes no capability and adds no route. The fifteen gates in
-`tools/run-gates` are the baseline; every phase below adds tests, not gates that
-replace them.
+Current version: `0.38.0` (versionCode 40). **Phase 1AF** (the address a client
+can use, and the app key the SDK can send, D142) is released as `v0.38.0` and
+described in §18; it adds no route, no dependency, no Binder method and no
+`API_VERSION` change. The fifteen gates in `tools/run-gates` are the baseline;
+every phase below adds tests, not gates that replace them.
 
-**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD and 1AE are released as
-`v0.33.0`, `v0.34.0`, `v0.35.0`, `v0.36.0` and `v0.37.0`.** They are described in
-§13–§17.
+**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD, 1AE and 1AF are released
+as `v0.33.0`, `v0.34.0`, `v0.35.0`, `v0.36.0`, `v0.37.0` and `v0.38.0`.** They are
+described in §13–§18.
 "Done" on a row means the code and its JVM tests are in the tagged tree and the
 release workflow built and published both APKs — not that anything was measured
 on a physical phone (B2). For 1AC specifically, the live edge was exercised from
@@ -74,9 +75,10 @@ picker) or T-13 (an HTTPS archive) exists, the transaction is reachable only by 
 operator or a test that stages the tree by hand. T-16/T-17, T-03 and T-11 landed
 as 1Y, 1Z and 1AB; 1AC added the public URL and the static bearer key (D137,
 D138) and is released as `v0.35.0`; 1AD audited both and fixed the defects it
-found (D139) in `v0.36.0`; 1AE fixed the SSH check path (D141) in `v0.37.0`.
+found (D139) in `v0.36.0`; 1AE fixed the SSH check path (D141) in `v0.37.0`; 1AF
+told a client how to connect and taught the SDK the app key (D142) in `v0.38.0`.
 T-05, T-06 and T-07 still have no file, and §4
-records what that means for closing 1B. §9–§16 below record exactly what landed,
+records what that means for closing 1B. §9–§18 below record exactly what landed,
 what is deliberately still open, and why.
 
 ---
@@ -1069,7 +1071,7 @@ Tasks closed, each mapped to the class that actually exists:
 | T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 157), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 160), `docs/APPS.md`.
 
 ---
 
@@ -1103,7 +1105,7 @@ Still open, and why:
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 157), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 160), `docs/APPS.md`.
 
 ---
 
@@ -1147,7 +1149,7 @@ hostname for which client) — the tunnel or a relay remains how the world reach
 the data plane; and the deploy transaction (T-11), which landed as phase 1AB (§14)
 in, now has a gate (T-04, §13), and still has no source (T-12/T-13).
 
-Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 157), `GatewayTest` (15
+Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 160), `GatewayTest` (15
 cases against a real loopback program), `AppsRouterTest` (13 cases), `docs/APPS.md`
 §5.4a, `docs/specs/S5-super-server.md` S5-R066.
 
@@ -1206,7 +1208,7 @@ pointers are flipped, and the program is started again. No network, no compiler.
 A start that fails after the swap is reported **beside** the rollback, not folded
 into it: the version did change, and hiding that would hide which one is on disk.
 
-Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 157), `ReleaseStoreTest`
+Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 160), `ReleaseStoreTest`
 (34 cases on the JVM, 23 when 1Z landed), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
 (13 cases), `RouterTest` (`AppsRoutesTest` adds the three control-plane routes),
 `docs/APPS.md` §5.4a, `docs/specs/S5-super-server.md` S5-R067.
@@ -1265,7 +1267,7 @@ changes. The streak, not the running total, is what passes the gate.
 landed as **1AB** (§14); the sources that produce a candidate (T-12/T-13); a UI
 action for `prove`/`requireGate`; and any measurement on a physical phone.
 
-Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 157), `HealthGateTest`
+Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 160), `HealthGateTest`
 (15 cases), `HealthGateRunnerTest` (6 cases), `AppProbeTest` (6 cases against a
 real loopback `ServerSocket`), `AppHealthGateManagerTest` (7 cases, three of them
 exercising a real spawn, and one of those answering it on the port the manager
@@ -1396,11 +1398,12 @@ An ordinary app can do neither — it has a URL field and an API-key field.
 store's refused-rollback and failed-publish undo (2 new), the filter's
 destination rule (1), an edge target end to end (1), the bearer key (15) and its
 routing consequence (6) — 66 new cases (the module total goes from 1556 at
-v0.34.0 to 1622). `tools/test-policy` has **157**
+v0.34.0 to 1622). `tools/test-policy` has **160**
 checks; #149–#157 pin the one-session-channel rule, the recorded assigned port,
 the sealed token, port 0, the renewal schedule, the scoped principal, the
 digest-only storage, the single public address and the capture's monitor (the one
-object two pump threads write to).
+object two pump threads write to); #158–#160 (D142) pin the connect card's
+measured-only address, its URL-only Copy, and the SDK's app-key bearer header.
 
 **Measured against the live edge (2026-12-02, re-checked 2026-12-03), and what
 still is not.** The edge was reachable from this environment: the handshake,
@@ -1572,3 +1575,53 @@ Unchanged: **T-12/T-13** (candidate sources), **API 14 + UI** for Hosted apps,
 **B2** (the first phone) and **D4** (the production signing key). The next
 diagnostic step is the operator's own report: with this build the screen names
 the reason instead of saying "failed", so the next message is evidence.
+
+## 18. The address a client can use, and the key the SDK can send (D142)
+
+Phase **1AF**, released as `v0.38.0`. It adds no route, no dependency, no Binder
+method and no `API_VERSION` change. It closes the two ends of a wire D138 left
+open: the server advertised a static bearer key that `:sdk` could not construct,
+and the *Public access* screen printed a bare listener address with no scheme, no
+header and no Copy button.
+
+### 18.1 What changed
+
+| Piece | File | What it does |
+|---|---|---|
+| The projection | `app/.../ui/ConnectModel.kt` (new, pure Kotlin) | Decides whether a client-facing URL exists at all, and which one: tunnel `https` first, then the measured `host:port` for loopback/LAN. No URL over a stopped, failed or stale plane; none for a wildcard bind |
+| The card | `app/.../GromActivity.kt` (`buildAccessSection`, `renderConnectCard`, `copyConnectUrl`) | Shows the URL, the `Authorization: Bearer YOUR_APP_KEY` header, the shared scopes of the enabled keys, one `curl` line, and a **Copy server URL** row that copies the URL and nothing else |
+| The copy path | `GromActivity.kt` | Painter and Copy call the same `connectCard()`, so the string copied is by construction the string shown |
+| The SDK | `sdk/.../GromConnectClient.kt` | `GromCredential.AppKey(secret)` and `appKey(secret)`; both `call` and `aiChatStream` send `Authorization: Bearer <secret>` and nothing else |
+| The contract | `docs/specs/S6-client-connect.md` | "Two mechanisms" → three; new §5.3 (S6-R037/R038); the discovery note that an app key lands as a `peer` with `nodeId = "key:<id>"`; the app-key example in §11 |
+| The words | `app/src/main/res/values/strings.xml` | Section subtitles and the two guide entries now say *External servers* = the tunnel that carries traffic outward, *Public access* = the local API and the key an app sends; the guide names the forward port as a server-side number |
+
+### 18.2 Proven here
+
+**On the JVM:** `ConnectModelTest` **15** cases — loopback, LAN, live tunnel,
+stopped plane with a live tunnel present, stale bind, failed start, wildcard bind,
+key/no-key probe, differing scopes, empty scopes, unreadable scopes, invalid
+tunnel URL, fallback to the local plane, and the empty status. Plus
+`GromConnectClientTest` **+2** (an app key on a normal call, and on a streamed
+chat; both assert the bearer header and the absence of signing headers). The
+module totals go from 1623 to **1655**: `:sdk` 57 → 59, `:app` 96 → 111 on each
+of the two flavours.
+
+`tools/test-policy` grows from 157 to **160**: #158 pins the measured-only
+address (and that the model imports no `android.*`), #159 pins that Copy takes
+the URL and that the model holds no secret field, #160 pins the bearer header on
+both SDK paths.
+
+### 18.3 Not proven, and unchanged by this phase
+
+1. **No physical phone** — the card's layout, selectable text, the Copy button and
+   its disabled state, and a refresh under Doze are unmeasured (B2).
+2. **No live tunnel in this pass** — the `publicUrl` the card reads was measured in
+   D137; forwarding through the edge remains as unproven as that record says.
+3. **No third-party app** pointed at the URL with the key; `BearerRouterTest` and
+   the SDK tests are the only evidence.
+
+### 18.4 What is still open
+
+Unchanged: **P3** (per-key labels and scopes in the UI), **P4** (a "last external
+client" timestamp — the only way the phone can answer "does my public URL work"),
+**T-12/T-13**, **API 14 + UI**, **B2** and **D4**.
