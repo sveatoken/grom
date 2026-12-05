@@ -56,6 +56,7 @@ import app.grom.server.superserver.plugins.ai.AiProviderKind
 import app.grom.server.superserver.plugins.lightning.ExternalNodeKind
 import app.grom.server.superserver.plugins.lightning.ExternalNodeRef
 import app.grom.server.ui.AppsModel
+import app.grom.server.ui.BearerKeyModel
 import app.grom.server.ui.ConnectModel
 import app.grom.server.ui.ConnectState
 import app.grom.server.ui.DashboardModel
@@ -65,6 +66,7 @@ import app.grom.server.ui.FleetModel
 import app.grom.server.ui.GromTheme
 import app.grom.server.ui.GuideModel
 import app.grom.server.ui.HelpModel
+import app.grom.server.ui.KeyRow
 import app.grom.server.ui.Lamp
 import app.grom.server.ui.MenuEntry
 import app.grom.server.ui.MenuModel
@@ -3065,45 +3067,135 @@ class GromActivity : Activity() {
     }
 
     /**
-     * App API keys (D138).
+     * App API keys (D138, D143).
      *
      * A static bearer key exists for the client that can do nothing but send
      * `Authorization: Bearer …`: no login exchange, no request signing. The
      * secret is generated here, shown once, and only its digest is saved.
+     *
+     * The list names every key by the label the operator gave it and by the
+     * grants it actually stores, so two keys are never "the key": revoking one
+     * is a named action that leaves the others working. Everything shown here
+     * comes from the stored records — no secret is ever read back, because none
+     * is kept.
      */
     private fun showBearerKeysDialog() {
-        val keys = if (superConfig.bearerKeys.isEmpty()) {
+        val rows = BearerKeyModel.rows(superConfig.bearerKeys)
+        val summary = if (rows.isEmpty()) {
             getString(R.string.dialog_bearer_none)
         } else {
-            superConfig.bearerKeys.joinToString("\n") { "${it.keyId}  ${it.label}" }
+            rows.joinToString("\n\n") { row ->
+                buildString {
+                    append(row.title)
+                    append('\n')
+                    append(
+                        when {
+                            !row.scopesReadable -> getString(R.string.dialog_bearer_scopes_unreadable)
+                            row.scopesEmpty -> getString(R.string.dialog_bearer_scopes_empty)
+                            else -> getString(R.string.dialog_bearer_scopes_line, row.scopes)
+                        }
+                    )
+                    if (!row.enabled) {
+                        append('\n')
+                        append(getString(R.string.dialog_bearer_disabled))
+                    }
+                }
+            } + "\n\n" + getString(R.string.dialog_bearer_revoke_hint)
         }
         // A static key is accepted only when the data plane is not in
         // password-only mode. Saying so here is the difference between "the key
         // is wrong" and "this key can never be accepted by this configuration".
-        val summary = if (superConfig.auth == AuthMode.PASSWORD) {
-            keys + "\n\n" + getString(R.string.dialog_bearer_password_only)
+        val body = if (superConfig.auth == AuthMode.PASSWORD) {
+            summary + "\n\n" + getString(R.string.dialog_bearer_password_only)
         } else {
-            keys
+            summary
         }
         AlertDialog.Builder(this)
             .setTitle(R.string.dialog_bearer_title)
-            .setMessage(summary)
+            .setMessage(body)
             .setPositiveButton(R.string.dialog_bearer_create) { _, _ -> createBearerKey() }
-            .setNeutralButton(R.string.dialog_bearer_remove) { _, _ ->
-                persistSuperConfig(superConfig.copy(bearerKeys = emptyList()))
-            }
+            .setNeutralButton(R.string.dialog_bearer_revoke) { _, _ -> showBearerRevokePicker() }
             .setNegativeButton(R.string.dialog_close, null)
             .show()
     }
 
+    /**
+     * Creates a key from an operator-chosen label and an operator-chosen set of
+     * grants (D143).
+     *
+     * The positive button is overridden so a refused selection keeps the dialog
+     * and what was typed in it: dismissing on a toast would throw away the name
+     * the operator just entered. The scopes come from [BearerKeyModel], which
+     * refuses anything outside [app.grom.server.cluster.PeerScope.PEER_GRANTABLE]
+     * — the UI cannot widen a key by mistake.
+     */
     private fun createBearerKey() {
-        val (record, secret) = BearerKeyConfig.issue("app")
-        // Show the secret only after it was actually written: a dialog with a
-        // key that failed to save is a key the operator would copy and never be
-        // able to use, with no way to tell why.
-        if (!persistSuperConfig(superConfig.copy(bearerKeys = superConfig.bearerKeys + record))) {
-            return
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
         }
+        val labelInput = EditText(this).apply {
+            hint = getString(R.string.dialog_bearer_label_hint)
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        body.addView(labelInput)
+        body.addView(gap(12))
+        body.addView(
+            text(getString(R.string.dialog_bearer_scopes_label), 12f, palette.muted, Typeface.BOLD)
+        )
+        val boxes = ArrayList<Pair<String, CheckBox>>(BearerKeyModel.options().size)
+        for (option in BearerKeyModel.options()) {
+            val name = option.scope.wireName
+            val label = option.labelRes?.let { getString(it) } ?: name
+            val check = CheckBox(this).apply {
+                text = getString(R.string.dialog_bearer_scope_option, label, name)
+                isChecked = true
+                setTextColor(palette.onSurface)
+            }
+            boxes.add(name to check)
+            body.addView(check)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_bearer_create_title)
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton(R.string.dialog_bearer_create, null)
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val scopes = BearerKeyModel.scopes(boxes.filter { it.second.isChecked }.map { it.first })
+                if (scopes == null) {
+                    toast(getString(R.string.dialog_bearer_scopes_required))
+                    return@setOnClickListener
+                }
+                val label = BearerKeyModel.label(labelInput.text.toString())
+                if (label == null) {
+                    toast(
+                        resources.getQuantityString(
+                            R.plurals.dialog_bearer_label_too_long,
+                            BearerKeyConfig.MAX_LABEL,
+                            BearerKeyConfig.MAX_LABEL
+                        )
+                    )
+                    return@setOnClickListener
+                }
+                val (record, secret) = BearerKeyConfig.issue(label, scopes)
+                // Show the secret only after it was actually written: a dialog
+                // with a key that failed to save is a key the operator would
+                // copy and never be able to use, with no way to tell why.
+                if (!persistSuperConfig(superConfig.copy(bearerKeys = superConfig.bearerKeys + record))) {
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                showBearerSecret(record, secret)
+            }
+        }
+        dialog.show()
+    }
+
+    /** The one place a secret is displayed: once, at creation, and never again. */
+    private fun showBearerSecret(record: BearerKeyConfig, secret: String) {
         AlertDialog.Builder(this)
             .setTitle(R.string.dialog_bearer_secret_title)
             .setMessage(getString(R.string.dialog_bearer_secret_body, secret, record.keyId))
@@ -3111,6 +3203,49 @@ class GromActivity : Activity() {
                 copyText(secret, R.string.toast_bearer_copied)
             }
             .setNegativeButton(R.string.dialog_close, null)
+            .show()
+    }
+
+    /**
+     * Revokes one key: the picker names each key, and the confirmation names the
+     * one about to disappear (D143). "Revoke all" stays available inside the
+     * picker for a lost phone, but it is no longer the only way to take a key
+     * away.
+     */
+    private fun showBearerRevokePicker() {
+        val rows = BearerKeyModel.rows(superConfig.bearerKeys)
+        if (rows.isEmpty()) {
+            toast(getString(R.string.dialog_bearer_none))
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_bearer_revoke_title)
+            .setItems(rows.map { it.title }.toTypedArray()) { _, index ->
+                confirmBearerRevoke(rows[index])
+            }
+            .setPositiveButton(R.string.dialog_bearer_revoke_all) { _, _ ->
+                persistSuperConfig(superConfig.copy(bearerKeys = emptyList()))
+                toast(getString(R.string.toast_bearer_revoked_all))
+            }
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .show()
+    }
+
+    private fun confirmBearerRevoke(row: KeyRow) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_bearer_revoke_confirm_title)
+            .setMessage(getString(R.string.dialog_bearer_revoke_confirm_body, row.title))
+            .setPositiveButton(R.string.dialog_bearer_revoke) { _, _ ->
+                // Null means the id is gone already: a stale tap must not read
+                // as a successful revocation.
+                val remaining = BearerKeyModel.revoke(superConfig.bearerKeys, row.keyId)
+                if (remaining == null) {
+                    toast(getString(R.string.toast_bearer_revoke_missing))
+                    return@setPositiveButton
+                }
+                persistSuperConfig(superConfig.copy(bearerKeys = remaining))
+            }
+            .setNegativeButton(R.string.dialog_cancel, null)
             .show()
     }
 

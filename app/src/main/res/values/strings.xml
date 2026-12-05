@@ -118,12 +118,43 @@
     <string name="dialog_bearer_title">App API keys</string>
     <string name="dialog_bearer_none">No app keys. A key is a bearer token: an app that can only send one is given this instead of a password or a signing key.</string>
     <string name="dialog_bearer_create">Create key</string>
-    <string name="dialog_bearer_remove">Remove all keys</string>
+    <string name="dialog_bearer_create_title">New app API key</string>
+    <string name="dialog_bearer_label_hint">Name of the app (optional)</string>
+    <plurals name="dialog_bearer_label_too_long">
+        <item quantity="one">The name is longer than %1$d character. Shorten it \u2014 a truncated name would be unrecognisable later.</item>
+        <item quantity="other">The name is longer than %1$d characters. Shorten it \u2014 a truncated name would be unrecognisable later.</item>
+    </plurals>
+    <string name="dialog_bearer_scopes_label">What this key may do</string>
+    <string name="dialog_bearer_scope_option">%1$s \u00b7 %2$s</string>
+    <string name="dialog_bearer_scopes_required">Choose at least one permission. A key with none reaches nothing but the health check, and there is no screen to add one later.</string>
+    <string name="dialog_bearer_scopes_line">Scopes: %1$s</string>
+    <string name="dialog_bearer_scopes_empty">Scopes: none \u2014 this key reaches only /v1/health</string>
+    <string name="dialog_bearer_scopes_unreadable">Scopes: unreadable \u2014 every call with this key is refused</string>
+    <string name="dialog_bearer_disabled">Disabled: this key is refused</string>
+    <string name="dialog_bearer_revoke_hint">Tap a key to revoke it. Revoking one leaves the others working.</string>
+    <string name="dialog_bearer_revoke_title">Revoke which key?</string>
+    <string name="dialog_bearer_revoke">Revoke</string>
+    <string name="dialog_bearer_revoke_confirm_title">Revoke this key?</string>
+    <string name="dialog_bearer_revoke_confirm_body">%1$s is deleted from this phone. Every client still sending it is refused from the next request on. This cannot be undone.</string>
+    <string name="dialog_bearer_revoke_all">Revoke all</string>
+    <string name="toast_bearer_revoked_all">All app keys revoked</string>
+    <string name="toast_bearer_revoke_missing">That key is already gone</string>
     <string name="dialog_bearer_password_only">Password-only mode is selected: this key will not be accepted until the auth mode is Key or Both.</string>
     <string name="dialog_bearer_secret_title">API key (copy now)</string>
     <string name="dialog_bearer_secret_body">Send it as:\n\nAuthorization: Bearer %1$s\n\nKey id: %2$s\n\nOnly a hash is stored on this phone. It cannot be shown again.</string>
     <string name="dialog_bearer_copy">Copy key</string>
     <string name="toast_bearer_copied">API key copied</string>
+    <!-- The eight permissions an app key may be given (D143). The list is derived
+         from PeerScope.PEER_GRANTABLE, so a grant without a label here is a red
+         gate rather than a checkbox with no name. -->
+    <string name="scope_status_read">Read status</string>
+    <string name="scope_config_read">Read configuration</string>
+    <string name="scope_services_read">List services</string>
+    <string name="scope_services_call">Call services</string>
+    <string name="scope_ai_read">See AI models</string>
+    <string name="scope_ai_chat">Use AI chat</string>
+    <string name="scope_apps_read">List hosted apps</string>
+    <string name="scope_apps_call">Reach hosted apps</string>
     <string name="access_lightning_none">none</string>
     <string name="access_credentials_required">Set a password or add a key first</string>
     <string name="access_public_warning">All interfaces: put a TLS terminator in front of this port</string>
@@ -326,7 +357,7 @@
     <string name="guide_alerts_get">One fixed sentence per event \u2014 never a password, an address or an amount. If the phone is off, nothing is sent, because the phone is the one sending.</string>
     <string name="guide_access_what">Decides who may reach the local API \u2014 nobody, this phone only, this Wi-Fi, or every network the phone has \u2014 and shows the exact URL, header and key an app uses.</string>
     <string name="guide_access_when">When another app has to reach the server: one on this phone, one on your Wi-Fi, or one on the internet through a tunnel.</string>
-    <string name="guide_access_get">One URL you can copy, the Bearer header an app sends, the scopes its key carries, and a single curl line to test it. The API refuses to switch on without a credential and warns you when it is reachable from every network.</string>
+    <string name="guide_access_get">One URL you can copy, the Bearer header an app sends, the scopes its key carries, and a curl line to test it. Each key gets a name you choose and only the permissions you tick, and can be revoked alone. The API refuses to switch on without a credential and warns when it is reachable from every network.</string>
     <string name="guide_runtime_what">The engine room: whether the JavaScript runtime that runs small programs is installed, whether the helper running it is up, how often it restarted, and whether the server comes back after a reboot.</string>
     <string name="guide_runtime_when">When the server claims to run but requests do not work, or when you want it back after a restart without opening the app.</string>
     <string name="guide_runtime_get">The measured state and the last error in plain words, plus a restart button, a way to unlock it after repeated crashes, and a way to replace the access key clients use.</string>

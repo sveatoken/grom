@@ -159,6 +159,57 @@ class BearerKeyTest {
     }
 
     @Test
+    fun `revoking one key leaves the other accepted`() {
+        val (phone, phoneSecret) = BearerKeyConfig.issue("phone")
+        val (tablet, tabletSecret) = BearerKeyConfig.issue("tablet")
+        val both = SuperServerConfig.defaults().copy(
+            auth = AuthMode.BOTH,
+            bearerKeys = listOf(phone, tablet)
+        )
+        assertTrue(
+            auth(both).authenticate("GET", "/v1/status", "", header("Bearer $phoneSecret"))
+                is SuperAuth.Outcome.Authenticated
+        )
+        // Revoking a key is precisely removing its record (D143): the phone's
+        // secret stops working, the tablet's is untouched.
+        val after = both.copy(bearerKeys = listOf(tablet))
+        assertTrue(
+            auth(after).authenticate("GET", "/v1/status", "", header("Bearer $phoneSecret"))
+                is SuperAuth.Outcome.Rejected
+        )
+        assertTrue(
+            auth(after).authenticate("GET", "/v1/status", "", header("Bearer $tabletSecret"))
+                is SuperAuth.Outcome.Authenticated
+        )
+    }
+
+    @Test
+    fun `each key carries only the scopes it was given`() {
+        val (narrow, narrowSecret) = BearerKeyConfig.issue("narrow", setOf(PeerScope.STATUS_READ))
+        val (wide, wideSecret) = BearerKeyConfig.issue(
+            "wide",
+            setOf(PeerScope.AI_CHAT, PeerScope.APPS_READ)
+        )
+        val config = SuperServerConfig.defaults().copy(
+            auth = AuthMode.BOTH,
+            bearerKeys = listOf(narrow, wide)
+        )
+        val narrowPrincipal = (
+            auth(config)
+                .authenticate("GET", "/v1/status", "", header("Bearer $narrowSecret"))
+                as SuperAuth.Outcome.Authenticated
+            ).principal as SuperAuth.Principal.Peer
+        val widePrincipal = (
+            auth(config)
+                .authenticate("GET", "/v1/status", "", header("Bearer $wideSecret"))
+                as SuperAuth.Outcome.Authenticated
+            ).principal as SuperAuth.Principal.Peer
+        assertEquals(setOf(PeerScope.STATUS_READ), narrowPrincipal.scopes)
+        assertEquals(setOf(PeerScope.AI_CHAT, PeerScope.APPS_READ), widePrincipal.scopes)
+        assertNotEquals(narrowPrincipal.nodeId, widePrincipal.nodeId)
+    }
+
+    @Test
     fun `the key round-trips through the configuration document`() {
         val (record, secret) = BearerKeyConfig.issue(
             "app",
