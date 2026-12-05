@@ -56,6 +56,8 @@ import app.grom.server.superserver.plugins.ai.AiProviderKind
 import app.grom.server.superserver.plugins.lightning.ExternalNodeKind
 import app.grom.server.superserver.plugins.lightning.ExternalNodeRef
 import app.grom.server.ui.AppsModel
+import app.grom.server.ui.ConnectModel
+import app.grom.server.ui.ConnectState
 import app.grom.server.ui.DashboardModel
 import app.grom.server.ui.DoctorModel
 import app.grom.server.ui.FactsRow
@@ -157,6 +159,11 @@ class GromActivity : Activity() {
     private val secretBox by lazy { AndroidKeystoreSecretBox() }
     private var superConfig: SuperServerConfig = SuperServerConfig.defaults()
     private lateinit var superDetail: TextView
+    private lateinit var connectAddress: TextView
+    private lateinit var connectAuth: TextView
+    private lateinit var connectScopes: TextView
+    private lateinit var connectCurl: TextView
+    private lateinit var connectCopyRow: Pair<LinearLayout, TextView>
     private lateinit var superEnableRow: Pair<LinearLayout, TextView>
     private lateinit var superBindRow: Pair<LinearLayout, TextView>
     private lateinit var superAuthRow: Pair<LinearLayout, TextView>
@@ -174,6 +181,7 @@ class GromActivity : Activity() {
     private lateinit var sshList: LinearLayout
     private var sshAvailable = false
     private var sshTargets: List<Map<String, Any?>> = emptyList()
+    private var sshPublicUrl: String? = null
     private var lastSshSignature: String? = null
 
     private lateinit var projectsList: LinearLayout
@@ -2573,7 +2581,51 @@ class GromActivity : Activity() {
         superDetail.maxLines = 4
         superDetail.ellipsize = TextUtils.TruncateAt.END
         body.addView(superDetail)
+        body.addView(gap(12))
+
+        // "How a client connects": the one thing an app needs, in one place
+        // (D142). Every value below comes from a measured status; the card shows
+        // nothing when the chain is not up, and never a secret.
+        body.addView(
+            text(
+                getString(R.string.access_connect_label).uppercase(java.util.Locale.ROOT),
+                10f,
+                palette.muted,
+                Typeface.BOLD,
+                letterSpacing = 0.16f
+            )
+        )
+        body.addView(gap(6))
+        connectAddress = text("", 15f, palette.onSurface, Typeface.BOLD)
+        connectAddress.setTextIsSelectable(true)
+        connectAddress.maxLines = 3
+        connectAddress.ellipsize = TextUtils.TruncateAt.END
+        body.addView(connectAddress)
         body.addView(gap(4))
+        connectAuth = text("", 12f, palette.muted)
+        connectAuth.setTextIsSelectable(true)
+        connectAuth.maxLines = 2
+        body.addView(connectAuth)
+        connectScopes = text("", 11f, palette.muted)
+        connectScopes.maxLines = 3
+        connectScopes.ellipsize = TextUtils.TruncateAt.END
+        body.addView(connectScopes)
+        body.addView(gap(4))
+        connectCurl = text("", 11f, palette.muted)
+        connectCurl.setTextIsSelectable(true)
+        connectCurl.maxLines = 2
+        connectCurl.ellipsize = TextUtils.TruncateAt.END
+        body.addView(connectCurl)
+        body.addView(gap(4))
+        body.addView(text(getString(R.string.access_connect_hint), 11f, palette.muted))
+        body.addView(gap(2))
+        connectCopyRow = actionRowState(getString(R.string.access_copy_url), palette) {
+            copyConnectUrl()
+        }
+        body.addView(connectCopyRow.first)
+        body.addView(divider(palette))
+        body.addView(gap(6))
+
         superEnableRow = actionRowState(getString(R.string.access_enable), palette) { toggleSuperEnabled() }
         body.addView(superEnableRow.first)
         body.addView(divider(palette))
@@ -2744,6 +2796,8 @@ class GromActivity : Activity() {
         }
         superDetail.setTextColor(if (error != null) palette.negative else palette.muted)
 
+        renderConnectCard(superStatus)
+
         superEnableRow.second.text =
             if (superConfig.enabled) getString(R.string.super_on) else getString(R.string.super_off)
         superBindRow.second.text = when (superConfig.bind) {
@@ -2809,6 +2863,83 @@ class GromActivity : Activity() {
             false -> getString(R.string.lightning_unreachable)
             null -> getString(R.string.lightning_not_probed)
         }
+    }
+
+    /**
+     * Paints the "how a client connects" card from the same measured documents
+     * the rest of the screen uses (D142).
+     *
+     * The model decides whether an address exists; this only chooses the words
+     * for the state and never composes a URL of its own. A key's scopes are read
+     * from the stored records — including their `enabled` flag — so the card
+     * cannot advertise a grant a revoked key no longer holds.
+     */
+    private fun renderConnectCard(superStatus: Map<*, *>?) {
+        if (!::connectAddress.isInitialized) return
+        val card = connectCard(superStatus)
+        connectAddress.text = when (card.state) {
+            ConnectState.ERROR -> getString(
+                R.string.access_connect_error,
+                (superStatus?.get("error") as? String) ?: getString(R.string.ui_dash)
+            )
+            ConnectState.OFF -> getString(R.string.access_connect_off)
+            ConnectState.STALE -> getString(R.string.access_connect_stale)
+            ConnectState.TUNNEL -> getString(
+                R.string.access_connect_tunnel,
+                card.url ?: getString(R.string.ui_dash)
+            )
+            ConnectState.LOOPBACK -> getString(
+                R.string.access_connect_local,
+                card.url ?: getString(R.string.ui_dash)
+            )
+            ConnectState.LAN -> getString(
+                R.string.access_connect_lan,
+                card.url ?: getString(R.string.ui_dash)
+            )
+            ConnectState.PUBLIC -> getString(R.string.access_connect_all, card.port)
+        }
+        connectAddress.setTextColor(
+            if (card.state == ConnectState.ERROR) palette.negative else palette.onSurface
+        )
+
+        connectAuth.text = getString(R.string.access_connect_auth, ConnectModel.BEARER_HEADER)
+        connectScopes.text = when {
+            card.keyCount == 0 -> getString(R.string.access_connect_no_key)
+            card.scopesUnreadable -> getString(R.string.access_connect_scopes_none)
+            card.scopesVary -> getString(R.string.access_connect_scopes_vary)
+            card.scopes.isEmpty() -> getString(R.string.access_connect_scopes_empty)
+            else -> getString(R.string.access_connect_scopes, card.scopes.joinToString(", "))
+        }
+        connectCurl.text = card.curl.orEmpty()
+        connectCurl.visibility = if (card.curl == null) View.GONE else View.VISIBLE
+        connectCopyRow.first.isEnabled = card.copyable
+        connectCopyRow.first.alpha = if (card.copyable) 1f else 0.5f
+    }
+
+    /**
+     * The card's one construction point. Both the painter and the Copy action
+     * go through it, so the address that is copied is by construction the
+     * address that was shown.
+     */
+    private fun connectCard(superStatus: Map<*, *>?) = ConnectModel.build(
+        superBlock = superStatus,
+        publicUrl = sshPublicUrl,
+        appKeyScopes = superConfig.bearerKeys
+            .filter { it.enabled }
+            .map { key -> key.decodedScopes()?.map { it.wireName } }
+    )
+
+    /**
+     * Copies the URL and nothing else. The card is on screen on every refresh,
+     * and a secret shown once at creation must never be reproduced here.
+     */
+    private fun copyConnectUrl() {
+        val url = connectCard(status?.get("super") as? Map<*, *>).url
+        if (url == null) {
+            toast(getString(R.string.toast_url_unavailable))
+            return
+        }
+        copyText(url, R.string.toast_url_copied)
     }
 
     private fun toggleSuperEnabled() {
@@ -5066,6 +5197,7 @@ class GromActivity : Activity() {
         connected = false
         status = null
         sshTargets = emptyList()
+        sshPublicUrl = null
         stopService(Intent(this, app.grom.server.service.GromService::class.java))
         render()
     }
@@ -5075,6 +5207,10 @@ class GromActivity : Activity() {
         status = JsonParser.parseObjectOrNull(client.call("{}") { it.statusJson() })
         val ssh = JsonParser.parseObjectOrNull(client.call("{}") { it.sshStatusJson() })
         sshAvailable = ssh?.get("available") == true
+        // D137/D142: the address of the one live public tunnel, if exactly one
+        // is up. It is the only source the connect card may take a public URL
+        // from; nothing is constructed locally.
+        sshPublicUrl = (ssh?.get("publicUrl") as? String)?.takeIf { it.isNotBlank() }
         sshTargets = (ssh?.get("targets") as? List<*>)
             ?.mapNotNull { it as? Map<*, *> }
             ?.map { raw -> raw.entries.filter { it.key is String }

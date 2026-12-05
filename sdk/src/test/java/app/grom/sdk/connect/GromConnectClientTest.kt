@@ -274,6 +274,47 @@ class GromConnectClientTest {
     }
 
     @Test
+    fun `an app key is sent as the bearer header the server accepts`() {
+        // D138: a third-party app has no password and no signer, only a key the
+        // operator issued on the phone. The SDK's job is to send exactly that.
+        val transport = FakeTransport { GromHttpResponse(200, """{"ok":true,"plugins":[]}""") }
+        client(transport).services(GromCredential.AppKey("app-secret"))
+
+        val request = transport.requests.single()
+        assertEquals("Bearer app-secret", request.headers["Authorization"])
+        // Nothing is signed on this path: a stray x-grom-key would make the
+        // server look for a trusted key that does not exist.
+        assertNull(request.headers[GromConnectClient.HEADER_KEY])
+        assertNull(request.headers[GromConnectClient.HEADER_SIGNATURE])
+        assertNull(request.headers[GromConnectClient.HEADER_TIMESTAMP])
+        assertNull(request.headers[GromConnectClient.HEADER_NONCE])
+    }
+
+    @Test
+    fun `an app key on a streamed chat uses the same bearer header`() {
+        val transport = object : GromTransport {
+            override fun execute(request: GromHttpRequest): GromHttpResponse =
+                GromHttpResponse(500, "{}")
+
+            override fun stream(
+                request: GromHttpRequest,
+                onLine: (String) -> Boolean
+            ): GromHttpResponse {
+                assertEquals("Bearer app-secret", request.headers["Authorization"])
+                onLine("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}")
+                onLine("data: [DONE]")
+                return GromHttpResponse(200, "")
+            }
+        }
+        val reply = client(transport).aiChatStream(
+            GromCredential.AppKey("app-secret"),
+            "hi",
+            onDelta = {}
+        )
+        assertEquals("ok", reply.text)
+    }
+
+    @Test
     fun `a key request signs the exact canonical string and sends four headers`() {
         val signer = RecordingSigner()
         val transport = FakeTransport { GromHttpResponse(200, connectDocument()) }

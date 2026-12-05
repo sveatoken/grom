@@ -245,6 +245,9 @@ class GromConnectClient(
         headers["Content-Type"] = "application/json; charset=utf-8"
         when (credential) {
             is GromCredential.Session -> headers["Authorization"] = "Bearer ${credential.token}"
+            // A static key the operator issued on the phone is already the
+            // whole credential: there is nothing to sign (D138).
+            is GromCredential.AppKey -> headers["Authorization"] = "Bearer ${credential.secret}"
             is GromCredential.Key -> headers.putAll(
                 signedHeaders(credential.signer, "POST", path, payload)
             )
@@ -317,6 +320,12 @@ class GromConnectClient(
     /** The session token as a ready-to-use credential. */
     fun session(token: String): GromCredential = GromCredential.Session(token)
 
+    /**
+     * A static app key the operator issued on the phone as a ready-to-use
+     * credential (D138). It travels as `Authorization: Bearer <secret>`.
+     */
+    fun appKey(secret: String): GromCredential = GromCredential.AppKey(secret)
+
     // --------------------------------------------------------------- transport
 
     private fun call(
@@ -333,6 +342,8 @@ class GromConnectClient(
         when (credential) {
             null -> Unit
             is GromCredential.Session -> headers["Authorization"] = "Bearer ${credential.token}"
+            // See `aiChatStream`: a static key is sent, not signed (D138).
+            is GromCredential.AppKey -> headers["Authorization"] = "Bearer ${credential.secret}"
             is GromCredential.Key -> headers.putAll(signedHeaders(credential.signer, method, path, body))
         }
         val request = GromHttpRequest(method, baseUrl + path, headers, body)
@@ -564,6 +575,16 @@ interface GromSigner {
 sealed interface GromCredential {
     /** A token from [GromConnectClient.login]. */
     data class Session(val token: String) : GromCredential
+
+    /**
+     * A static key the operator issued on the phone (`Apps API keys`, D138).
+     *
+     * It is sent verbatim as `Authorization: Bearer <secret>` and carries only
+     * the scopes chosen when the key was created — never the operator's own.
+     * There is nothing to sign and no login exchange: the secret is the whole
+     * credential, which is what an ordinary third-party app can hold.
+     */
+    data class AppKey(val secret: String) : GromCredential
 
     /** A key the operator trusted on the phone (`services.*` scopes). */
     data class Key(val signer: GromSigner) : GromCredential

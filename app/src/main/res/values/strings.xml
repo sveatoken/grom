@@ -95,6 +95,26 @@
     <!-- A static bearer key for an app that can only send a key (D138). -->
     <string name="access_bearer_keys">App API keys</string>
     <string name="access_bearer_none">none</string>
+    <!-- How another app connects, in one place (D142). Every address below is
+         measured; there is no fallback that guesses one. -->
+    <string name="access_connect_label">How a client connects</string>
+    <string name="access_connect_local">Another app on this phone uses %1$s</string>
+    <string name="access_connect_lan">Other devices on this network use %1$s</string>
+    <string name="access_connect_tunnel">The public address is %1$s</string>
+    <string name="access_connect_all">All interfaces, port %1$d \u2014 a client uses this phone\u2019s IP address</string>
+    <string name="access_connect_off">No address: the local API is off</string>
+    <string name="access_connect_stale">No address: the bound network is gone \u2014 bind it again</string>
+    <string name="access_connect_error">No address: %1$s</string>
+    <string name="access_connect_auth">A client sends the header %1$s</string>
+    <string name="access_connect_no_key">No app key yet. Create one below; the header above is what it replaces.</string>
+    <string name="access_connect_scopes">Scopes: %1$s</string>
+    <string name="access_connect_scopes_vary">Scopes differ per key \u2014 open App API keys to see each one.</string>
+    <string name="access_connect_scopes_empty">This key carries no scopes.</string>
+    <string name="access_connect_scopes_none">This key stores no readable scope list.</string>
+    <string name="access_connect_hint">The address is a base URL. Never copy a key together with it.</string>
+    <string name="access_copy_url">Copy server URL</string>
+    <string name="toast_url_copied">Server URL copied</string>
+    <string name="toast_url_unavailable">No server URL to copy: the local API is not reachable</string>
     <string name="dialog_bearer_title">App API keys</string>
     <string name="dialog_bearer_none">No app keys. A key is a bearer token: an app that can only send one is given this instead of a password or a signing key.</string>
     <string name="dialog_bearer_create">Create key</string>
@@ -263,11 +283,11 @@
     <string name="ui_menu">Menu</string>
     <string name="ui_menu_sections">Sections</string>
     <string name="ui_close">Close</string>
-    <string name="menu_ssh_sub">Your own VPS, used as a booster</string>
+    <string name="menu_ssh_sub">A VPS or a hosted SSH edge that carries this server outward</string>
     <string name="menu_nostr_sub">npub, relays and Lightning</string>
     <string name="menu_projects_sub">Apps registered on this phone</string>
     <string name="menu_alerts_sub">Bot token, chat id, test message</string>
-    <string name="menu_access_sub">Bind, authentication and API keys</string>
+    <string name="menu_access_sub">The local API: its URL, who may reach it and the key an app sends</string>
     <string name="menu_runtime_sub">Agent, quarantine, token, start on boot</string>
     <string name="menu_update_sub">Check for a newer APK</string>
     <string name="menu_invite_sub">Your invite code and rewards</string>
@@ -280,9 +300,9 @@
     <string name="guide_label_when">When to use it</string>
     <string name="guide_label_gain">What you get</string>
     <string name="guide_footnote">This page only explains. Nothing here starts, stops, connects or spends anything \u2014 each section opens its own screen, and you decide there.</string>
-    <string name="guide_ssh_what">Borrows a computer of yours that stays on \u2014 your own server or a hosted one such as Hetzner \u2014 and asks it to keep a door open for this phone.</string>
+    <string name="guide_ssh_what">Borrows a computer that stays on \u2014 your own VPS, or a hosted SSH edge such as Pinggy \u2014 and asks it to keep a door open for this phone.</string>
     <string name="guide_ssh_when">When something outside your home Wi-Fi has to reach this server: another network, a locked phone, a mobile connection, or a router you cannot open ports on.</string>
-    <string name="guide_ssh_get">That computer gets one numbered local address that leads back here. Nothing is opened on your phone and your home router needs no change.</string>
+    <string name="guide_ssh_get">That computer gets a door with its own number, and a hosted edge also gives you a public HTTPS address. The number is chosen on the server side; the phone\u2019s own API port is separate and is not what you enter there. Nothing is opened on your phone and your router needs no change.</string>
     <string name="guide_fleet_what">Remembers your other phones that run Grom and the last state each one reported.</string>
     <string name="guide_fleet_when">When you run more than one phone and want to see which are alive without opening every app.</string>
     <string name="guide_fleet_get">One lamp per phone, measured when you open the screen. A phone that did not answer stays grey \u2014 never green from memory.</string>
@@ -304,9 +324,9 @@
     <string name="guide_alerts_what">Sends you a short Telegram message when the server stops, crashes or loses its link.</string>
     <string name="guide_alerts_when">When you want to hear about a break without watching the screen.</string>
     <string name="guide_alerts_get">One fixed sentence per event \u2014 never a password, an address or an amount. If the phone is off, nothing is sent, because the phone is the one sending.</string>
-    <string name="guide_access_what">Decides who may reach this server on the network \u2014 nobody, this phone only, this Wi-Fi, or every network the phone has \u2014 and what they must prove first.</string>
-    <string name="guide_access_when">When something other than this phone has to reach the server: another device on your Wi-Fi, or the internet through a tunnel.</string>
-    <string name="guide_access_get">A port that answers, but only after your password or key. Grom refuses to switch it on without a credential and warns you when it is reachable from every network.</string>
+    <string name="guide_access_what">Decides who may reach the local API \u2014 nobody, this phone only, this Wi-Fi, or every network the phone has \u2014 and shows the exact URL, header and key an app uses.</string>
+    <string name="guide_access_when">When another app has to reach the server: one on this phone, one on your Wi-Fi, or one on the internet through a tunnel.</string>
+    <string name="guide_access_get">One URL you can copy, the Bearer header an app sends, the scopes its key carries, and a single curl line to test it. The API refuses to switch on without a credential and warns you when it is reachable from every network.</string>
     <string name="guide_runtime_what">The engine room: whether the JavaScript runtime that runs small programs is installed, whether the helper running it is up, how often it restarted, and whether the server comes back after a reboot.</string>
     <string name="guide_runtime_when">When the server claims to run but requests do not work, or when you want it back after a restart without opening the app.</string>
     <string name="guide_runtime_get">The measured state and the last error in plain words, plus a restart button, a way to unlock it after repeated crashes, and a way to replace the access key clients use.</string>
