@@ -3594,3 +3594,74 @@ button, the selectable text and every refresh under Doze are unmeasured. No live
 Pinggy tunnel was exercised in this pass; the card's tunnel URL comes from a
 `publicUrl` value the earlier phases measured, and the forwarding itself remains
 as unproven here as D137 recorded it. No third-party app was pointed at the URL.
+
+## D143 — An app key is named, scoped, and revoked one at a time
+
+**Status:** implemented and measured on the JVM; released as `v0.39.0`. It is
+**not measured on a device.**
+
+**The problem.** D138 made a static bearer key a *scoped* client, and the model
+already stored a label and a scope list. The operator surface did not use either:
+every key was created as `issue("app")`, so every key was called "app" and carried
+all eight grantable scopes, and the single way to take a key away was
+**Remove all keys**. That made three things impossible in practice:
+
+1. **Telling two keys apart.** Two apps each had a key named "app" with an
+   identical id prefix and identical grants; a leaked key could not be identified
+   from the list.
+2. **Least privilege.** An app that only reads `/v1/status` was given
+   `ai.chat`, `apps.call`, `services.call` and the rest, because there was no way
+   to untick them.
+3. **Rotation.** Replacing one client's key revoked every client's key, so the
+   only safe rotation was "revoke all, re-issue everything, re-type every secret".
+
+**The decision.** Three things, none of which needs a new route, a new dependency
+or a change to the authentication path:
+
+1. **A key is created with a label and a chosen set of permissions.** The label is
+   trimmed; blank becomes `app`; a label longer than `BearerKeyConfig.MAX_LABEL`
+   is **refused, not truncated** — a silently shortened name is a key the operator
+   cannot recognise later, and the field is on screen to fix.
+2. **The permissions come from `PeerScope.PEER_GRANTABLE`, derived, not copied.**
+   `BearerKeyModel.options()` is built from the enum set, so a new grantable scope
+   appears in the UI automatically and a **missing human label is a red JVM test**
+   rather than a checkbox with no name. A selection that is empty, contains an
+   unknown name, or contains a scope outside the grantable set is **refused**: an
+   empty key reaches nothing but `/v1/health` and there is no later screen to add
+   a grant.
+3. **Revocation is per key.** The list names each key by `label · keyId` and
+   prints the scopes it actually stores (or *unreadable* when the stored list
+   cannot be decoded). "Revoke" opens a picker, then a confirmation that names the
+   one key about to disappear; the revocation itself is
+   `BearerKeyModel.revoke(keys, keyId)`, which removes exactly that record and
+   returns `null` for an id that is not there. "Revoke all" remains inside the
+   picker for a lost phone, so no capability was taken away — it is simply no
+   longer the only option.
+
+**What this deliberately does not do.** No scope editing of an existing key (issue
+a new one and revoke the old: the audit trail stays honest), no expiry, no rotation
+window, no per-key rate limit, no per-key "last used" timestamp. Those are
+separate decisions; the last one is P4 in the roadmap analysis and needs a phone
+and a real external client before it can be measured at all.
+
+**The secret is untouched by all of this.** `BearerKeyModel` holds no secret
+field, `rows()` reads only id/label/digest/scopes, the list dialog renders from
+those rows, and the one place a secret is displayed is still the creation dialog,
+once. `ConfigExport` and `SuperServerHost` contain no `bearerKeys` at all, so
+neither an export nor a status document can carry even the digest; policy #162
+pins that.
+
+**Why the model is separate from the activity.** The rules above are the kind that
+rot silently: a blank label that stays blank, a click that grants `apps.control`,
+a "revoke" that empties the list. `app/.../ui/BearerKeyModel.kt` is pure Kotlin
+with no `android.*` import, so all of them are JVM tests
+(`BearerKeyModelTest`, 15 cases) instead of things checked by tapping.
+
+**Proven here.** `BearerKeyModelTest` **15** cases; `BearerKeyTest` **+2**
+(`revoking one key leaves the other accepted` — the revoked secret is 401 while the
+other still authenticates; `each key carries only the scopes it was given` — two
+keys, two different principals). Policy #161 (a label the operator typed and
+permissions the operator ticked, only from the grantable set, and no secret field
+in the model) and #162 (the single-key path calls `revoke` and does not clear the
+list; no export or status carries `bearerKeys`). Both checks were shown to fail on
+a regression and to pass again after the file was restored byte-identically.

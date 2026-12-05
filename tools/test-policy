@@ -1104,6 +1104,20 @@ check "copying the connect URL never copies a secret" \
 check "the SDK sends an app key as a bearer header on every path" \
   bash -c 'C=sdk/src/main/java/app/grom/sdk/connect/GromConnectClient.kt && [ "$(grep -cF "is GromCredential.AppKey -> headers[\"Authorization\"] = \"Bearer \${credential.secret}\"" "$C")" -eq 2 ] && grep -qF "data class AppKey(val secret: String) : GromCredential" "$C" && grep -qF "fun appKey(secret: String): GromCredential = GromCredential.AppKey(secret)" "$C" && T=sdk/src/test/java/app/grom/sdk/connect/GromConnectClientTest.kt && grep -q "an app key is sent as the bearer header the server accepts" "$T" && grep -q "an app key on a streamed chat uses the same bearer header" "$T"'
 
+# 161. An app key is created from a label the operator typed and a set of
+#      permissions the operator ticked, and only from the grantable set (D143).
+#      A key issued with a hardcoded name or with every permission regardless of
+#      the boxes would be a credential the operator did not describe.
+check "an app key is created with the operator's label and chosen permissions" \
+  bash -c 'M=app/src/main/java/app/grom/server/ui/BearerKeyModel.kt && test -f "$M" && grep -q "fun scopes(chosen" "$M" && grep -q "if (scope !in PeerScope.PEER_GRANTABLE) return null" "$M" && grep -q "return text.ifEmpty { DEFAULT_LABEL }" "$M" && grep -q "fun options()" "$M" && ! grep -qE "import android\." "$M" && ! grep -qE "val secret|secret:" "$M" && A=app/src/main/java/app/grom/server/GromActivity.kt && grep -q "BearerKeyModel.label(labelInput.text.toString())" "$A" && grep -q "BearerKeyConfig.issue(label, scopes)" "$A" && ! grep -q "BearerKeyConfig.issue(\"app\")" "$A" && T=app/src/test/java/app/grom/server/ui/BearerKeyModelTest.kt && grep -q "the grantable permissions are exactly what a paired device may hold" "$T" && grep -q "a permission outside the grantable set is refused, not dropped" "$T"'
+
+# 162. Revoking an app key takes exactly one key away, and no path reads a
+#      secret back (D143, S5-R071). "Revoke" that deleted the list, or a status
+#      or export that carried a digest, would be a different feature than the one
+#      the screen names.
+check "revoking an app key removes exactly that key, never a secret" \
+  bash -c 'M=app/src/main/java/app/grom/server/ui/BearerKeyModel.kt && grep -q "fun revoke(" "$M" && A=app/src/main/java/app/grom/server/GromActivity.kt && grep -q "BearerKeyModel.rows(superConfig.bearerKeys)" "$A" && R=$(awk "/private fun confirmBearerRevoke\(/{f=1} f&&/private fun /&&!/confirmBearerRevoke/{exit} f{print}" "$A") && test -n "$R" && printf "%s" "$R" | grep -q "BearerKeyModel.revoke(superConfig.bearerKeys, row.keyId)" && ! printf "%s" "$R" | grep -q "emptyList()" && ! grep -q "bearerKeys" engine/src/main/java/app/grom/server/superserver/ConfigExport.kt && ! grep -q "bearerKeys" engine/src/main/java/app/grom/server/superserver/SuperServerHost.kt && E=engine/src/test/java/app/grom/server/superserver/BearerKeyTest.kt && grep -q "revoking one key leaves the other accepted" "$E" && T=app/src/test/java/app/grom/server/ui/BearerKeyModelTest.kt && grep -q "revoking one key leaves the others untouched" "$T"'
+
 echo
 TOTAL=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ]; then

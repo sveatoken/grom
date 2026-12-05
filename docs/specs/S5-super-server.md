@@ -789,3 +789,25 @@ algorithms it may be asked to verify.
   its reason; "failed" alone is not an acceptable outcome of an operator action.
 - A reason shown to the operator MUST NOT contain a credential, a token or a
   secret.
+
+### S5-R074 — an app key is named, scoped and revoked individually (D143)
+
+An app key MUST be an object the operator can tell apart from every other key,
+and MUST carry only the grants the operator chose when it was created.
+
+- A key MUST be created with a label. An empty label MUST NOT leave the key
+  unnamed (a default name is assigned), and a label longer than the record allows
+  MUST be refused rather than silently truncated.
+- A key's scopes MUST be chosen from the set a paired device may hold, and the
+  offered set MUST be derived from that set rather than written out again, so a
+  new grantable scope cannot exist without a name in the UI.
+- Creation MUST refuse an empty scope selection, an unknown scope name and a
+  scope outside the grantable set. A refusal MUST NOT store a partial key.
+- The key list MUST show each key with its label, its id and the scopes it
+  actually stores; a stored scope list that cannot be decoded MUST be reported as
+  unreadable, never as "none".
+- Revoking MUST remove exactly one key, identified by id, and MUST leave every
+  other key working. A revocation for an id that is not present MUST be reported
+  as such and MUST NOT be applied.
+- The secret MUST remain shown once and stored only as a digest; no list, status,
+  export or log path may reproduce it.

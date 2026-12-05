@@ -42,6 +42,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1AD — the audit that found real defects, and their fixes** | **done** | nineteen defects were found by reading the shipped tree and fixed: `PublicUrl` overflowed `value * factor` into a negative "measured" lifetime (checked before multiplying) and ranked addresses case-sensitively while the matcher was case-insensitive; `TunnelSession` leaked a registered channel when `open`/`verify` threw; `BannerCapture` wrote to one buffer from two pump threads without a monitor; `SshTunnelManager` had a dead `TunnelInfo`, refused an edge on a missing Ed25519 key it never uses, wrote `SHA256:unavailable` as a pin, cleared a **new** tunnel on a **stale** session's close callback, and reported `HOST_KEY_MISMATCH` only when a fingerprint existed; `SshTargetStore` let `token` override `clearToken`; `SuperServerConfig` silently dropped an unknown bearer scope instead of refusing it; `ReleaseStore.publish` left `proven=true` after a failed pointer write and `rollback` left `app/` unnamed after a failed `previous` write, both now undone; `GromActivity` showed a bearer secret after a **failed** persist, treated an edge target as having a saved password, and omitted `publicUrl`/`expiresAtMs` from the row signature so a renewal could not repaint. D139, S5-R072 |
 | **1AE — the SSH check explains itself, and EdDSA is there before the handshake** | **done** | a report of "Test connection says *failed*" exposed three defects on the same path, none of them about the operator's VPS: `SshKeys.ensureProvider()` is now called by `SshTunnelManager.open()` before the client is built, so a **password** target can verify an `ssh-ed25519` host key (previously the CC0 provider was registered only as a side effect of the key path, and a stock OpenSSH server offers Ed25519 by default); `sshRun` keeps the thrown exception instead of discarding it through `getOrNull()`, so the screen names the reason (`ssh_err_call`) rather than reporting "SSH: failed"; and `sshConnect`/`sshVerify`, the only two SSH methods that let an `ApiException` escape over Binder, now map it to `GROM_E_<code>` like their siblings. D141, S5-R073 |
 | **1AF — a client can be told how to connect, and the SDK can do what the server offers** | **done** | `app/.../ui/ConnectModel.kt` (new, pure Kotlin) is the only place that decides whether a client-facing URL exists at all: a live tunnel's measured `https` address first, then the measured `host:port` for loopback/LAN, and **no** URL over a stopped, failed or stale plane, or a wildcard bind; the *Public access* card shows that URL, the `Authorization: Bearer YOUR_APP_KEY` header, the scopes the enabled keys share, one `curl` line and a **Copy server URL** row that copies the URL and nothing else; `sdk/.../GromConnectClient.kt` gained `GromCredential.AppKey(secret)` and `appKey(secret)`, and both `call` and `aiChatStream` send the bearer header; S6's "two mechanisms" became three; the *External servers* / *Public access* subtitles and guides now say which one is the tunnel and which one is the local API. D142, S6-R037, S6-R038 |
+| **1AG — an app key is named, scoped and revoked one at a time** | **done** | `app/.../ui/BearerKeyModel.kt` (new, pure Kotlin, no `android.*`) derives the grantable list from `PeerScope.PEER_GRANTABLE`, normalises the label (blank → `app`, too long refused, never truncated), validates the ticked scopes (empty, unknown or non-grantable are refused), builds the list rows (label, id, stored scopes, `unreadable` when the list cannot be decoded) and revokes exactly one key by id (`null` for an id that is not present). The create dialog takes a label and a checkbox per grantable permission; the list names every key and the revoke path is a picker plus a confirmation that names the one key, with "Revoke all" kept inside the picker. The secret is still shown once and never read back. D143, S5-R074 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
 | **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the twelve `/grom/v1/apps/*` control routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB. Still missing: dependency installation, the sources that produce a candidate (T-12/T-13), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -49,15 +50,17 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.38.0` (versionCode 40). **Phase 1AF** (the address a client
-can use, and the app key the SDK can send, D142) is released as `v0.38.0` and
-described in §18; it adds no route, no dependency, no Binder method and no
-`API_VERSION` change. The fifteen gates in `tools/run-gates` are the baseline;
+Current version: `0.39.0` (versionCode 41). **Phase 1AF** (the address a client
+can use, and the app key the SDK can send, D142) was released as `v0.38.0` and
+is described in §18. **Phase 1AG** (per-key labels, chosen permissions and
+single-key revocation, D143) is released as `v0.39.0` and described in §19; like
+1AF it adds no route, no dependency, no Binder method and no `API_VERSION`
+change. The fifteen gates in `tools/run-gates` are the baseline;
 every phase below adds tests, not gates that replace them.
 
-**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD, 1AE and 1AF are released
-as `v0.33.0`, `v0.34.0`, `v0.35.0`, `v0.36.0`, `v0.37.0` and `v0.38.0`.** They are
-described in §13–§18.
+**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD, 1AE, 1AF and 1AG are
+released as `v0.33.0`, `v0.34.0`, `v0.35.0`, `v0.36.0`, `v0.37.0`, `v0.38.0` and
+`v0.39.0`.** They are described in §13–§19.
 "Done" on a row means the code and its JVM tests are in the tagged tree and the
 release workflow built and published both APKs — not that anything was measured
 on a physical phone (B2). For 1AC specifically, the live edge was exercised from
@@ -76,8 +79,9 @@ operator or a test that stages the tree by hand. T-16/T-17, T-03 and T-11 landed
 as 1Y, 1Z and 1AB; 1AC added the public URL and the static bearer key (D137,
 D138) and is released as `v0.35.0`; 1AD audited both and fixed the defects it
 found (D139) in `v0.36.0`; 1AE fixed the SSH check path (D141) in `v0.37.0`; 1AF
-told a client how to connect and taught the SDK the app key (D142) in `v0.38.0`.
-T-05, T-06 and T-07 still have no file, and §4
+told a client how to connect and taught the SDK the app key (D142) in `v0.38.0`;
+1AG added labels, chosen permissions and single-key revocation (D143) in
+`v0.39.0`. T-05, T-06 and T-07 still have no file, and §4
 records what that means for closing 1B. §9–§18 below record exactly what landed,
 what is deliberately still open, and why.
 
@@ -1071,7 +1075,7 @@ Tasks closed, each mapped to the class that actually exists:
 | T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 160), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 162), `docs/APPS.md`.
 
 ---
 
@@ -1105,7 +1109,7 @@ Still open, and why:
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 160), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 162), `docs/APPS.md`.
 
 ---
 
@@ -1149,7 +1153,7 @@ hostname for which client) — the tunnel or a relay remains how the world reach
 the data plane; and the deploy transaction (T-11), which landed as phase 1AB (§14)
 in, now has a gate (T-04, §13), and still has no source (T-12/T-13).
 
-Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 160), `GatewayTest` (15
+Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 162), `GatewayTest` (15
 cases against a real loopback program), `AppsRouterTest` (13 cases), `docs/APPS.md`
 §5.4a, `docs/specs/S5-super-server.md` S5-R066.
 
@@ -1208,7 +1212,7 @@ pointers are flipped, and the program is started again. No network, no compiler.
 A start that fails after the swap is reported **beside** the rollback, not folded
 into it: the version did change, and hiding that would hide which one is on disk.
 
-Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 160), `ReleaseStoreTest`
+Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 162), `ReleaseStoreTest`
 (34 cases on the JVM, 23 when 1Z landed), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
 (13 cases), `RouterTest` (`AppsRoutesTest` adds the three control-plane routes),
 `docs/APPS.md` §5.4a, `docs/specs/S5-super-server.md` S5-R067.
@@ -1267,7 +1271,7 @@ changes. The streak, not the running total, is what passes the gate.
 landed as **1AB** (§14); the sources that produce a candidate (T-12/T-13); a UI
 action for `prove`/`requireGate`; and any measurement on a physical phone.
 
-Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 160), `HealthGateTest`
+Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 162), `HealthGateTest`
 (15 cases), `HealthGateRunnerTest` (6 cases), `AppProbeTest` (6 cases against a
 real loopback `ServerSocket`), `AppHealthGateManagerTest` (7 cases, three of them
 exercising a real spawn, and one of those answering it on the port the manager
@@ -1398,12 +1402,12 @@ An ordinary app can do neither — it has a URL field and an API-key field.
 store's refused-rollback and failed-publish undo (2 new), the filter's
 destination rule (1), an edge target end to end (1), the bearer key (15) and its
 routing consequence (6) — 66 new cases (the module total goes from 1556 at
-v0.34.0 to 1622). `tools/test-policy` has **160**
-checks; #149–#157 pin the one-session-channel rule, the recorded assigned port,
-the sealed token, port 0, the renewal schedule, the scoped principal, the
-digest-only storage, the single public address and the capture's monitor (the one
-object two pump threads write to); #158–#160 (D142) pin the connect card's
-measured-only address, its URL-only Copy, and the SDK's app-key bearer header.
+v0.34.0 to 1622). `tools/test-policy` had **160** checks after 1AF; #149–#157 pin
+the one-session-channel rule, the recorded assigned port, the sealed token, port
+0, the renewal schedule, the scoped principal, the digest-only storage, the single
+public address and the capture's monitor (the one object two pump threads write
+to); #158–#160 (D142) pin the connect card's measured-only address, its URL-only
+Copy, and the SDK's app-key bearer header. Phase 1AG adds #161–#162 (§19).
 
 **Measured against the live edge (2026-12-02, re-checked 2026-12-03), and what
 still is not.** The edge was reachable from this environment: the handshake,
@@ -1622,6 +1626,52 @@ both SDK paths.
 
 ### 18.4 What is still open
 
-Unchanged: **P3** (per-key labels and scopes in the UI), **P4** (a "last external
-client" timestamp — the only way the phone can answer "does my public URL work"),
-**T-12/T-13**, **API 14 + UI**, **B2** and **D4**.
+Unchanged: **P4** (a "last external client" timestamp — the only way the phone can
+answer "does my public URL work"), **T-12/T-13**, **API 14 + UI**, **B2** and
+**D4**. **P3** (per-key labels, chosen scopes and single-key revocation) landed as
+1AG (§19) and is released as `v0.39.0`.
+
+## 19. An app key is named, scoped and revoked one at a time (D143)
+
+Phase **1AG**, released as `v0.39.0`. It was implemented on top of `v0.38.0` and
+measured on the JVM; the device-side behaviour is still unmeasured (B2).
+
+### 19.1 What changed
+
+| Piece | File | What it does |
+|---|---|---|
+| The rules | `app/.../ui/BearerKeyModel.kt` (new, pure Kotlin) | Derives the grantable options from `PeerScope.PEER_GRANTABLE` (each with a string resource, so a new grant without a label is a red test), normalises the label, validates the chosen permissions, builds the list rows, and revokes exactly one key by id |
+| The create dialog | `GromActivity.kt` (`createBearerKey`) | A label field and one checkbox per grantable permission, all ticked by default so the previous behaviour is one tap away; the positive button is overridden so a refused selection keeps the dialog and the typed name |
+| The list | `GromActivity.kt` (`showBearerKeysDialog`) | One block per key: `label · keyId`, the scopes it stores (or *unreadable*), and a disabled note; the password-only warning is unchanged |
+| Revocation | `GromActivity.kt` (`showBearerRevokePicker`, `confirmBearerRevoke`) | A picker naming every key, a confirmation naming the one about to disappear, then `BearerKeyModel.revoke` — exactly one record. "Revoke all" stays in the picker |
+| The secret | unchanged | Shown once at creation, displayed only by `showBearerSecret`; never in a list, a status, an export or a log |
+| The words | `strings.xml` | Eight permission labels, the create/list/revoke strings, and the *Public access* guide now says each key gets a name and only the permissions ticked |
+
+### 19.2 Proven here
+
+**On the JVM:** `BearerKeyModelTest` **15** cases (grantable set equals the peer
+set and excludes `apps.control`, every permission has a distinct label, blank and
+trimmed labels, over-long label refused, empty/unknown/non-grantable selections
+refused, the issued record carries exactly the ticked grants, duplicate ticks are
+one grant, rows name label and id and print sorted scopes, an unlabelled key is
+identified by its id, an unreadable scope list is not "empty", an empty list is
+readable-and-empty, revoking one leaves the others as the same records, an absent
+id is refused, a second revoke of the same id is refused). `BearerKeyTest` **+2**
+(the revoked secret is refused while the other key still authenticates; two keys
+carry two different principal scope sets). Module totals: `:app` 111 → **126** on
+each flavour (`:app` classes 11 → 12), `:engine` 1346 → **1348**.
+
+`tools/test-policy` grows from 160 to **162**: #161 pins the operator-typed label
+and ticked permissions, the derived grantable set, and the absence of a secret
+field in the model; #162 pins that the single-key path calls `revoke` and does not
+clear the list, that no export or status document carries `bearerKeys`, and that
+both revocation tests exist. Both were shown red on a regression and green again
+after the file was restored byte-identically.
+
+### 19.3 Not proven, and deliberately not done
+
+1. **No physical phone** — the dialog layout (a scrollable checkbox list), the
+   picker, the confirmation and the whole flow under Doze are unmeasured (B2).
+2. **No scope editing, expiry or rotation window** — replacing a key is "issue a
+   new one, revoke the old". That is a decision, not an omission (§19.1).
+3. **No third-party app** reading a key from this screen.

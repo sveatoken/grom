@@ -1575,7 +1575,10 @@ as `v0.37.0`. Phase 1AF (D142) closed the two ends of the wire D138 left open: t
 *Public access* card now shows the one URL a client can actually use (with the
 bearer header, the shared scopes, one `curl` line and a **Copy server URL** row),
 and `:sdk` gained `GromCredential.AppKey`, so it can send what the server accepts;
-it is released as `v0.38.0`. The roadmap's §1 names T-12/T-13 (the deploy sources)
+it is released as `v0.38.0`. Phase 1AG (D143) then made an app key a named object
+with chosen permissions and a single-key revocation; it is released as
+`v0.39.0`. The roadmap's §1 names T-12/T-13
+(the deploy sources)
 as the next concrete action, because the transaction of phase 1AB consumes a
 candidate that nothing in the tree produces yet.
 
