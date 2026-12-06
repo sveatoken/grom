@@ -43,6 +43,9 @@ object StagePick {
     /** The service only opens a document, never a path (see `GromService.openPicked`). */
     const val CONTENT_SCHEME: String = "content://"
 
+    /** The only scheme a fetch-from-URL stage may use (T-13, D146). */
+    const val HTTPS_SCHEME: String = "https://"
+
     /**
      * The version to offer, or null when the text is not a version.
      *
@@ -112,6 +115,62 @@ object StagePick {
     /** `{id, version}` — the body `appsDeployJson` expects. */
     fun deployBody(id: String, version: String): String =
         Json.encode(mapOf("id" to id, "version" to version))
+
+    /**
+     * True for an HTTPS URL, which is the only kind of address the screen will
+     * send (T-13, D146).
+     *
+     * This is the same rule `HttpSource.checkUrl` applies, reduced to what the
+     * screen can decide without a network: the scheme must be `https` and there
+     * must be a host. The engine re-checks everything, including user-info and
+     * length, but a mistyped `http://` is answered here instead of after the
+     * operator waited for a refusal.
+     */
+    fun acceptsUrl(url: String?): Boolean {
+        val raw = url.orEmpty().trim()
+        if (!raw.startsWith(HTTPS_SCHEME, ignoreCase = true)) return false
+        val authority = authorityOf(raw)
+        if (authority.isEmpty()) return false
+        // The engine refuses a URL that carries a credential; the screen says
+        // so before sending instead of after a refusal.
+        if (authority.contains('@')) return false
+        return authority.substringBefore(':').isNotEmpty()
+    }
+
+    /**
+     * The host of [url], or `""` when it has none.
+     *
+     * The dialog never shows the whole URL back: a query string can carry a
+     * signed credential, and the screen is the first place it would be read by
+     * someone looking over the operator's shoulder.
+     */
+    fun urlHost(url: String?): String {
+        val raw = url.orEmpty().trim()
+        if (!raw.startsWith(HTTPS_SCHEME, ignoreCase = true)) return ""
+        // Strip any user-info too: `urlHost` is also used on values the dialog
+        // will refuse, and it must still name the host rather than the user.
+        val host = authorityOf(raw).substringAfter('@').substringBefore(':')
+        return if (host.isEmpty()) "" else host
+    }
+
+    /** Everything between `https://` and the path, query or fragment. */
+    private fun authorityOf(raw: String): String =
+        raw.substring(HTTPS_SCHEME.length)
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+
+    /** `{id, version, url}` — the body `appsStageUrlJson` expects. */
+    fun stageUrlBody(id: String, version: String, url: String): String =
+        Json.encode(
+            mapOf(
+                "id" to id,
+                "version" to version,
+                // Trimmed here so the engine sees exactly what the screen
+                // validated; the value is never echoed into a log by either.
+                "url" to url.trim()
+            )
+        )
 
     /**
      * The version an archive's name ends in, and nothing else: no separator, no

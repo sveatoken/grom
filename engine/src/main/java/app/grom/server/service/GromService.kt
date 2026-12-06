@@ -400,13 +400,68 @@ class GromService : Service() {
             return Json.encode(runtime.appDeploy(json.orEmpty()))
         }
 
-        /** API 14 (D145): the stored releases of one program, staged ones included. */
+        /** API 14 (D145): the stored releases of one program. */
         override fun appsReleasesJson(json: String?): String {
             requireSameSigner()
             val parsed = JsonParser.parseObjectOrNull(json.orEmpty())
             val id = parsed?.get("id") as? String
                 ?: throw IllegalStateException("GROM_E_BAD_REQUEST: id is required")
             return Json.encode(runtime.appReleases(id))
+        }
+
+        /**
+         * API 15 (D146): stages a candidate from an HTTPS URL the operator
+         * supplied.
+         *
+         * The only fields are `{id, version, url}`. The URL is handed to the
+         * engine unchanged: the scheme, redirect and download-cap rules live in
+         * `HttpSource` and are asserted there, so the screen and the loopback
+         * route cannot disagree with the Binder about what is acceptable.
+         */
+        override fun appsStageUrlJson(json: String?): String {
+            requireSameSigner()
+            val parsed = JsonParser.parseObjectOrNull(json.orEmpty())
+                ?: throw IllegalStateException("GROM_E_BAD_REQUEST: a body is required")
+            val id = parsed["id"] as? String
+            val version = parsed["version"] as? String
+            val url = parsed["url"] as? String
+            if (id.isNullOrEmpty() || version.isNullOrEmpty() || url.isNullOrEmpty()) {
+                throw IllegalStateException("GROM_E_BAD_REQUEST: id, version and url are required")
+            }
+            return Json.encode(runtime.appStageUrl(json.orEmpty()))
+        }
+
+        /**
+         * API 15 (D147): rolls a program back to its `previous` release.
+         *
+         * The same action the loopback route runs, so the screen can offer the
+         * one operation a release list exists for without a shell.
+         */
+        override fun appsRollbackJson(json: String?): String {
+            requireSameSigner()
+            val parsed = JsonParser.parseObjectOrNull(json.orEmpty())
+            val id = parsed?.get("id") as? String
+            if (id.isNullOrEmpty()) {
+                throw IllegalStateException("GROM_E_BAD_REQUEST: id is required")
+            }
+            return Json.encode(runtime.appRollback(json.orEmpty()))
+        }
+
+        /**
+         * API 15 (D147): runs the deploy health gate on a running program.
+         *
+         * It can hold the program's health endpoint open for the whole grace
+         * window, which is why the screen runs it on its own thread and why the
+         * answer carries the verdict rather than a bare "ok".
+         */
+        override fun appsGateJson(json: String?): String {
+            requireSameSigner()
+            val parsed = JsonParser.parseObjectOrNull(json.orEmpty())
+            val id = parsed?.get("id") as? String
+            if (id.isNullOrEmpty()) {
+                throw IllegalStateException("GROM_E_BAD_REQUEST: id is required")
+            }
+            return Json.encode(runtime.appGate(json.orEmpty()))
         }
 
         /**

@@ -2007,6 +2007,39 @@ class ServerRuntime(
     }
 
     /**
+     * T-13: stages a candidate fetched over HTTPS from an operator-supplied URL.
+     *
+     * The body names the program, the version and the `url`. It produces
+     * `releases/<version>.staging/` — the same input [appStage] produces — and
+     * touches no running program, no pointer and no port. The fetch itself is
+     * [app.grom.server.apps.source.HttpSource]: HTTPS only, no redirects, a cap
+     * on the downloaded bytes, and every archive rule D144 established.
+     *
+     * Operator-only: loopback plane and no data-plane route, for exactly the
+     * reason a ZIP stage has none. A URL is not stored and never reaches the
+     * log; only its host does.
+     */
+    override fun appStageUrl(body: String): Map<String, Any?> {
+        val parsed = app.grom.server.http.JsonParser.parseObjectOrNull(body)
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val id = parsed["id"] as? String
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val version = parsed["version"] as? String
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val url = parsed["url"] as? String
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val manager = synchronized(lock) { appManager }
+            ?: return mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+        val result = manager.stageUrl(id, version, url)
+        if (result["ok"] == true) {
+            safeAudit("apps.stage", "$id $version")
+        } else {
+            safeAudit("apps.stage.failed", "$id ${result["code"]}")
+        }
+        return result
+    }
+
+    /**
      * API 14 (D145): stages a candidate whose archive is already open.
      *
      * This is the same staging path as [appStage] — the same manager, the same

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package app.grom.server.apps
 
+import app.grom.server.apps.source.HttpSource
 import app.grom.server.apps.source.LocalSource
 import java.io.BufferedReader
 import java.io.File
@@ -42,7 +43,13 @@ class AndroidAppManager(
      * directory. A dotted name cannot collide with a program id (`AppSpec.ID_PATTERN`
      * requires a leading letter), which is why it is dotted.
      */
-    private val incomingDir: File = File(rootDir, LocalSource.INCOMING)
+    private val incomingDir: File = File(rootDir, LocalSource.INCOMING),
+    /**
+     * How the HTTPS source (T-13) opens a URL. The default is the platform's
+     * own connection; a test injects a fake so no TLS listener is needed, and
+     * production never passes anything else.
+     */
+    private val urlOpener: HttpSource.Opener = HttpSource.defaultOpener
 ) {
 
     private class Running(
@@ -389,6 +396,49 @@ class AndroidAppManager(
     }
 
     /**
+     * Stages a candidate fetched over HTTPS from an operator-supplied URL
+     * (T-13, master plan §G.4).
+     *
+     * This is [stage]'s twin for an archive that is not on the device: the
+     * bytes come from [HttpSource], which opens one HTTPS URL, refuses a
+     * redirect and a plain-`http` URL, caps the download, and then hands the
+     * body to the same [LocalSource.stage] the drop-box and the picker use. The
+     * resulting tree is `releases/<version>.staging/`, exactly what [deploy]
+     * consumes, and a refusal leaves nothing behind.
+     *
+     * The label is the URL's **host**, never the URL: a query string can carry
+     * a credential and this value reaches the program's log and the audit line.
+     * The URL itself is not stored anywhere.
+     *
+     * **One at a time**, for the same reason [stage] is: the download and the
+     * deploy both own the `releases/` directory, and an unpack must not land
+     * between a deploy's preflight and its rename.
+     */
+    fun stageUrl(id: String, version: String, url: String): Map<String, Any?> {
+        val spec = registry.get(id) ?: return error("UNKNOWN_APP", id)
+        val layout = AppLayout(rootDir, id)
+        val name = HttpSource.label(url)
+        val result = synchronized(deployLock) {
+            try {
+                HttpSource.stage(
+                    layout = layout,
+                    version = version,
+                    entry = spec.entry,
+                    url = url,
+                    opener = urlOpener,
+                    freeBytes = { freeSpace(layout) }
+                )
+            } catch (e: IOException) {
+                // `HttpSource.stage` closes the connection and the stream on
+                // every path; this catch only covers a failure raised before
+                // that hand-over completes.
+                LocalSource.Result.Refused(HttpSource.Codes.FAILED)
+            }
+        }
+        return stageAnswer(spec, version, name, result)
+    }
+
+    /**
      * The one staging body both entry points share.
      *
      * The archive is unpacked into `releases/<version>.unpacking/` and becomes
@@ -426,7 +476,23 @@ class AndroidAppManager(
                 LocalSource.Result.Refused(LocalSource.Codes.UNREADABLE)
             }
         }
+        return stageAnswer(spec, version, name, result)
+    }
 
+    /**
+     * Records a staging result and shapes the answer both sources return.
+     *
+     * Split out so the drop-box, the picker and the HTTPS source agree on the
+     * log line, the audit word and the document the screen reads; a second copy
+     * of this block is how the three would drift apart.
+     */
+    private fun stageAnswer(
+        spec: AppSpec,
+        version: String,
+        name: String,
+        result: LocalSource.Result
+    ): Map<String, Any?> {
+        val id = spec.id
         synchronized(lock) {
             bufferFor(id).append(
                 when (result) {

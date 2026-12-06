@@ -310,6 +310,11 @@ class AppsRoutesTest {
             lastStageBody = body
             return mapOf("ok" to true, "id" to "wallet-api", "version" to "1.1.0")
         }
+        var lastStageUrlBody: String? = null
+        override fun appStageUrl(body: String): Map<String, Any?> {
+            lastStageUrlBody = body
+            return mapOf("ok" to true, "id" to "wallet-api", "version" to "1.1.0")
+        }
     }
 
     private fun request(
@@ -490,6 +495,33 @@ class AppsRoutesTest {
         assertEquals(200, response.status)
         assertTrue(api.lastStageBody!!.contains("wallet.zip"))
         assertEquals(405, router.handle(request("GET", "/grom/v1/apps/stage")).status)
+    }
+
+    @Test
+    fun `a url stage carries the address and is never a GET`() {
+        val api = Api()
+        val router = Router(api)
+        assertEquals(
+            401,
+            router.handle(
+                request(
+                    "POST",
+                    "/grom/v1/apps/stage-url",
+                    token = null,
+                    body = "{\"id\":\"wallet-api\"}"
+                )
+            ).status
+        )
+        val response = router.handle(
+            request(
+                "POST",
+                "/grom/v1/apps/stage-url",
+                body = "{\"id\":\"wallet-api\",\"version\":\"1.1.0\",\"url\":\"https://example.test/wallet.zip\"}"
+            )
+        )
+        assertEquals(200, response.status)
+        assertTrue(api.lastStageUrlBody!!.contains("https://example.test/wallet.zip"))
+        assertEquals(405, router.handle(request("GET", "/grom/v1/apps/stage-url")).status)
     }
 
     @Test

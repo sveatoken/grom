@@ -124,4 +124,49 @@ class StagePickTest {
         assertEquals("1.2.3", decoded?.get("version"))
         assertEquals(2, decoded?.size)
     }
+
+    // -------------------------------------------------- https source (T-13)
+
+    @Test
+    fun `only an https address with a host is sent`() {
+        assertTrue(StagePick.acceptsUrl("https://example.test/wallet-1.2.3.zip"))
+        assertTrue(StagePick.acceptsUrl("HTTPS://example.test/wallet.zip"))
+        // A LAN or loopback HTTPS server has no dot in its name; the engine
+        // accepts it, so the screen must not refuse it for looking unusual.
+        assertTrue(StagePick.acceptsUrl("https://localhost/wallet.zip"))
+        assertTrue(StagePick.acceptsUrl("https://192.168.1.5:8443/wallet.zip"))
+        assertFalse("plain http is not sent", StagePick.acceptsUrl("http://example.test/wallet.zip"))
+        assertFalse("a bare host is not a url", StagePick.acceptsUrl("example.test/wallet.zip"))
+        assertFalse(StagePick.acceptsUrl("file:///sdcard/wallet.zip"))
+        assertFalse("a credential in the authority is refused", StagePick.acceptsUrl("https://user:pass@example.test/wallet.zip"))
+        assertFalse(StagePick.acceptsUrl("https://"))
+        assertFalse(StagePick.acceptsUrl(""))
+        assertFalse(StagePick.acceptsUrl(null))
+    }
+
+    @Test
+    fun `a url host is shown and the query is not`() {
+        assertEquals("example.test", StagePick.urlHost("https://example.test/wallet.zip?token=s3cret"))
+        assertEquals("example.test", StagePick.urlHost("https://user@example.test:443/wallet.zip"))
+        assertEquals("", StagePick.urlHost("http://example.test/wallet.zip"))
+        assertEquals("", StagePick.urlHost(null))
+        assertFalse(
+            "a signed query must not reach the dialog",
+            StagePick.urlHost("https://example.test/wallet.zip?token=s3cret").contains("s3cret")
+        )
+    }
+
+    @Test
+    fun `the url stage body names exactly the fields the service reads`() {
+        val body = StagePick.stageUrlBody(
+            "wallet-api",
+            "1.2.3",
+            "  https://example.test/wallet-1.2.3.zip  "
+        )
+        val decoded = app.grom.server.http.JsonParser.parseObjectOrNull(body)
+        assertEquals("wallet-api", decoded?.get("id"))
+        assertEquals("1.2.3", decoded?.get("version"))
+        assertEquals("https://example.test/wallet-1.2.3.zip", decoded?.get("url"))
+        assertEquals(3, decoded?.size)
+    }
 }

@@ -89,6 +89,7 @@ import app.grom.server.ui.gap
 import app.grom.server.ui.label
 import app.grom.server.ui.lampView
 import app.grom.server.ui.pill
+import app.grom.server.ui.ReleaseModel
 import app.grom.server.ui.repaintLamp
 import app.grom.server.ui.StagePick
 import app.grom.server.ui.servingRow
@@ -5408,6 +5409,11 @@ class GromActivity : Activity() {
                 pickRelease()
             }
         )
+        body.addView(
+            actionRow(getString(R.string.apps_stage_url), getString(R.string.apps_stage_url_sub), palette) {
+                showStageUrlDialog()
+            }
+        )
     }
 
     private fun renderApps() {
@@ -5488,6 +5494,10 @@ class GromActivity : Activity() {
         actions.add { appBackup(row.id, true) }
         labels.add(getString(R.string.apps_action_restore))
         actions.add { showAppBackups(row.id) }
+        labels.add(getString(R.string.apps_action_releases))
+        actions.add { showReleases(row.id) }
+        labels.add(getString(R.string.apps_action_gate))
+        actions.add { runGate(row.id) }
         labels.add(getString(R.string.apps_action_uninstall))
         actions.add { confirmUninstall(row.id, row.title) }
 
@@ -5874,6 +5884,362 @@ class GromActivity : Activity() {
         }.start()
     }
 
+    // ------------------------------------------- releases, rollback, gate (D147)
+
+    /**
+     * Shows the stored releases and the two pointers.
+     *
+     * The list is a reading of `appsReleasesJson`: a version is named a
+     * "current" or a "previous" only when the server's own pointer says so, and
+     * a rollback is offered only when there is a previous release. The model
+     * decides both, so the dialog cannot invent a state.
+     */
+    private fun showReleases(id: String) {
+        val server = client.server
+        if (server == null) {
+            toast(getString(R.string.toast_not_bound, getString(R.string.apps_action_releases)))
+            return
+        }
+        Thread {
+            val doc = runCatching { server.appsReleasesJson(ReleaseModel.releasesBody(id)) }.getOrNull()
+            val parsed = JsonParser.parseObjectOrNull(doc ?: "")
+            val view = ReleaseModel.view(parsed)
+            val lines = view?.rows?.map { row ->
+                getString(R.string.apps_release_row, row.version, releaseMarkers(row))
+            } ?: emptyList()
+            val message = when {
+                view == null ->
+                    getString(
+                        R.string.apps_refused,
+                        getString(R.string.apps_action_releases),
+                        (parsed?.get("code") as? String) ?: "?"
+                    )
+                lines.isEmpty() -> getString(R.string.apps_releases_empty)
+                view.broken -> lines.joinToString("\n") + "\n" + getString(R.string.apps_releases_broken)
+                else -> lines.joinToString("\n")
+            }
+            runOnUiThread {
+                val builder = AlertDialog.Builder(this)
+                    .setTitle(getString(R.string.apps_releases_title, id))
+                    .setMessage(message)
+                    .setNegativeButton(R.string.apps_close, null)
+                if (view?.canRollback == true) {
+                    builder.setPositiveButton(R.string.apps_action_rollback) { _, _ -> confirmRollback(id) }
+                }
+                builder.show()
+            }
+        }.start()
+    }
+
+    /** The pointer words for one row, from the server's document only. */
+    private fun releaseMarkers(row: ReleaseModel.Row): String {
+        val parts = ArrayList<String>(3)
+        if (row.current) parts.add(getString(R.string.apps_release_current))
+        if (row.previous) parts.add(getString(R.string.apps_release_previous))
+        parts.add(
+            getString(
+                if (row.proven) R.string.apps_release_proven else R.string.apps_release_unproven
+            )
+        )
+        return parts.joinToString(" \u00b7 ")
+    }
+
+    /**
+     * Confirms a rollback by naming both versions.
+     *
+     * The confirmation is built from the same document the list read, so it
+     * names the release the server will actually restore; "there is no previous
+     * release" is answered here instead of sending a request the engine is
+     * certain to refuse.
+     */
+    private fun confirmRollback(id: String) {
+        val server = client.server
+        if (server == null) {
+            toast(getString(R.string.toast_not_bound, getString(R.string.apps_action_rollback)))
+            return
+        }
+        Thread {
+            val doc = runCatching { server.appsReleasesJson(ReleaseModel.releasesBody(id)) }.getOrNull()
+            val parsed = JsonParser.parseObjectOrNull(doc ?: "")
+            val view = ReleaseModel.view(parsed)
+            runOnUiThread {
+                // A failed read is not "there is no previous release": the two
+                // need different repairs, and one of them is not a rollback.
+                if (view == null) {
+                    toast(
+                        getString(
+                            R.string.apps_refused,
+                            getString(R.string.apps_action_rollback),
+                            (parsed?.get("code") as? String) ?: "?"
+                        )
+                    )
+                    return@runOnUiThread
+                }
+                val previous = view.previous
+                if (previous == null) {
+                    toast(getString(R.string.apps_rollback_none))
+                    return@runOnUiThread
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.apps_rollback_title)
+                    .setMessage(
+                        getString(R.string.apps_rollback_ask, view.current ?: "?", previous)
+                    )
+                    .setPositiveButton(R.string.apps_rollback_do) { _, _ -> rollbackTo(id) }
+                    .setNegativeButton(R.string.apps_no, null)
+                    .show()
+            }
+        }.start()
+    }
+
+    /** Runs the rollback, on its own thread because it stops and restarts the program. */
+    private fun rollbackTo(id: String) {
+        val server = client.server
+        if (server == null) {
+            toast(getString(R.string.toast_not_bound, getString(R.string.apps_action_rollback)))
+            return
+        }
+        val body = ReleaseModel.rollbackBody(id)
+        Thread {
+            val result = runCatching { server.appsRollbackJson(body) }
+            runOnUiThread {
+                result.fold(
+                    onSuccess = { doc ->
+                        val map = JsonParser.parseObjectOrNull(doc)
+                        if (map?.get("ok") == true) {
+                            toast(getString(R.string.apps_rollback_ok, (map["version"] as? String) ?: "?"))
+                        } else {
+                            toast(
+                                getString(
+                                    R.string.apps_refused,
+                                    getString(R.string.apps_action_rollback),
+                                    (map?.get("code") as? String) ?: "?"
+                                )
+                            )
+                        }
+                        refreshNow()
+                    },
+                    onFailure = { failure ->
+                        toast(
+                            getString(
+                                R.string.toast_error,
+                                getString(R.string.apps_action_rollback),
+                                failure.message ?: failure.javaClass.simpleName
+                            )
+                        )
+                        refreshNow()
+                    }
+                )
+            }
+        }.start()
+    }
+
+    /**
+     * Runs the deploy health gate and shows the measured verdict.
+     *
+     * It can hold the program's health endpoint open for the whole grace
+     * window, so it runs off the UI thread and reports the outcome word the
+     * engine chose — never a guess assembled from "ok".
+     */
+    private fun runGate(id: String) {
+        val server = client.server
+        if (server == null) {
+            toast(getString(R.string.toast_not_bound, getString(R.string.apps_action_gate)))
+            return
+        }
+        val body = ReleaseModel.gateBody(id)
+        Thread {
+            val result = runCatching { server.appsGateJson(body) }
+            runOnUiThread {
+                result.fold(
+                    onSuccess = { doc ->
+                        val map = JsonParser.parseObjectOrNull(doc)
+                        val gate = ReleaseModel.gate(map)
+                        if (gate == null) {
+                            toast(
+                                getString(
+                                    R.string.apps_refused,
+                                    getString(R.string.apps_action_gate),
+                                    (map?.get("code") as? String) ?: "?"
+                                )
+                            )
+                        } else {
+                            val label = gateOutcomeLabel(gate.outcome)
+                            val measure = if (gate.probes != null && gate.successes != null) {
+                                resources.getQuantityString(
+                                    R.plurals.apps_gate_measure,
+                                    gate.probes,
+                                    gate.successes,
+                                    gate.probes,
+                                    gate.elapsedMs ?: 0L
+                                )
+                            } else {
+                                ""
+                            }
+                            AlertDialog.Builder(this)
+                                .setTitle(R.string.apps_gate_title)
+                                .setMessage(
+                                    if (measure.isEmpty()) label
+                                    else getString(R.string.apps_gate_summary, label, measure)
+                                )
+                                .setPositiveButton(R.string.apps_close, null)
+                                .show()
+                        }
+                        refreshNow()
+                    },
+                    onFailure = { failure ->
+                        toast(
+                            getString(
+                                R.string.toast_error,
+                                getString(R.string.apps_action_gate),
+                                failure.message ?: failure.javaClass.simpleName
+                            )
+                        )
+                        refreshNow()
+                    }
+                )
+            }
+        }.start()
+    }
+
+    /** The one sentence for a measured outcome; an unknown word stays unknown. */
+    private fun gateOutcomeLabel(outcome: String?): String = when (ReleaseModel.outcomeKey(outcome)) {
+        "passed" -> getString(R.string.apps_gate_passed)
+        "failed" -> getString(R.string.apps_gate_failed)
+        "timed_out" -> getString(R.string.apps_gate_timed_out)
+        "unstable" -> getString(R.string.apps_gate_unstable)
+        else -> getString(R.string.apps_gate_unknown, outcome ?: "?")
+    }
+
+    // --------------------------------------------------- install from a URL (D146)
+
+    /**
+     * Names the program, the version and an HTTPS URL, then stages the fetch.
+     *
+     * The screen checks the scheme before sending and keeps the dialog open on
+     * a rejection, exactly as the file picker does. The URL is never echoed
+     * back: a query string can carry a signed credential, so the dialog says
+     * nothing about it and the engine's label is the host.
+     */
+    private fun showStageUrlDialog() {
+        val ids = installedProgramIds()
+        if (ids.isEmpty()) {
+            toast(getString(R.string.apps_empty))
+            return
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val program = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@GromActivity,
+                android.R.layout.simple_spinner_item,
+                ids
+            ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        }
+        body.addView(program)
+        body.addView(gap(8))
+        val urlInput = EditText(this).apply {
+            hint = getString(R.string.apps_stage_url_hint)
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        body.addView(urlInput)
+        body.addView(gap(8))
+        val versionInput = EditText(this).apply {
+            hint = getString(R.string.apps_stage_version_hint)
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        body.addView(versionInput)
+        body.addView(gap(8))
+        body.addView(text(getString(R.string.apps_stage_url_note), 11f, palette.muted))
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.apps_stage_url_title)
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton(R.string.apps_stage_do, null)
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val version = StagePick.version(versionInput.text.toString())
+                if (version == null) {
+                    toast(getString(R.string.apps_stage_bad_version))
+                    return@setOnClickListener
+                }
+                val url = urlInput.text.toString().trim()
+                if (!StagePick.acceptsUrl(url)) {
+                    toast(getString(R.string.apps_stage_url_bad))
+                    return@setOnClickListener
+                }
+                val id = (program.selectedItem as? String) ?: ids.first()
+                dialog.dismiss()
+                stageFromUrl(id, version, url)
+            }
+        }
+        dialog.show()
+    }
+
+    /**
+     * Fetches and stages, then offers the deploy — the same two steps as the
+     * picker path. Staging produces a candidate; only a deploy measures it.
+     */
+    private fun stageFromUrl(id: String, version: String, url: String) {
+        val server = client.server
+        if (server == null) {
+            toast(getString(R.string.toast_not_bound, getString(R.string.apps_stage_do)))
+            return
+        }
+        // The URL itself is never echoed; the host is the one part of it that
+        // is safe to show and useful to confirm.
+        toast(getString(R.string.apps_stage_url_running, version, StagePick.urlHost(url)))
+        val body = StagePick.stageUrlBody(id, version, url)
+        Thread {
+            val result = runCatching { server.appsStageUrlJson(body) }
+            runOnUiThread {
+                result.fold(
+                    onSuccess = { doc ->
+                        val map = JsonParser.parseObjectOrNull(doc)
+                        if (map?.get("ok") == false) {
+                            toast(
+                                getString(
+                                    R.string.apps_refused,
+                                    getString(R.string.apps_stage_do),
+                                    (map["code"] as? String) ?: "?"
+                                )
+                            )
+                        } else {
+                            val files = (map?.get("files") as? Number)?.toInt() ?: 0
+                            val bytes = (map?.get("bytes") as? Number)?.toLong() ?: 0L
+                            toast(
+                                resources.getQuantityString(
+                                    R.plurals.apps_stage_ok,
+                                    files,
+                                    version,
+                                    files,
+                                    maxOf(1L, bytes / 1024)
+                                )
+                            )
+                            askDeploy(id, version)
+                        }
+                        refreshNow()
+                    },
+                    onFailure = { failure ->
+                        toast(
+                            getString(
+                                R.string.toast_error,
+                                getString(R.string.apps_stage_do),
+                                failure.message ?: failure.javaClass.simpleName
+                            )
+                        )
+                        refreshNow()
+                    }
+                )
+            }
+        }.start()
+    }
+
     /**
      * Runs one hosted-program call off the UI thread.
      *
@@ -5881,8 +6247,7 @@ class GromActivity : Activity() {
      * screen waits for the answer and refreshes from the server instead of
      * assuming what changed.
      */
-    private fun appsCall(label: String, body: String, call: (IGromServer, String) -> String) {
-        val server = client.server
+    private fun appsCall(label: String, body: String, call: (IGromServer, String) -> String) {        val server = client.server
         if (server == null) {
             toast(getString(R.string.toast_not_bound, label))
             return

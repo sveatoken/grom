@@ -337,6 +337,39 @@ interface IGromServer {
      */
     String appsDeployJson(String json);
 
-    /** `{id}`: the stored releases of one program, staged candidates included. */
+    /**
+     * `{id}`: the stored releases of one program and the two pointers. A staged
+     * candidate is **not** in this list — it is not a release yet; it becomes
+     * one when a deploy promotes it.
+     */
     String appsReleasesJson(String json);
+
+    // ---------------------------------------------------- API 15 (D146-D147)
+
+    /**
+     * Stages a deploy candidate fetched over HTTPS from an operator-supplied
+     * URL: `{id, version, url}`. The URL must be `https://` — a plain-`http`
+     * URL is refused before a socket is opened and a `3xx` is never followed.
+     * The body is the same checked archive source the picker and the drop-box
+     * use, with a cap on the downloaded bytes; a refusal is an ApiException
+     * with a stable code (`STAGE_URL_INSECURE`, `STAGE_HTTP_REDIRECT`,
+     * `STAGE_HTTP_STATUS`, `STAGE_HTTP_TOO_LARGE`, `STAGE_HTTP_FAILED`, ...)
+     * and nothing is left behind.
+     */
+    String appsStageUrlJson(String json);
+
+    /**
+     * `{id}`: rolls one program back to its `previous` release. The program is
+     * stopped for the swap and restarted afterwards when it was running; the
+     * answer names the version that is live now, or a stable code when there is
+     * no previous release.
+     */
+    String appsRollbackJson(String json);
+
+    /**
+     * `{id, required?, graceMs?, intervalMs?}`: runs the deploy health gate on
+     * a **running** program and records the verdict. It blocks for at most the
+     * grace window, so the caller must run it off the UI thread.
+     */
+    String appsGateJson(String json);
 }

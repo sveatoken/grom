@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package app.grom.server.apps
 
+import app.grom.server.apps.source.HttpSource
 import app.grom.server.apps.source.LocalSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,7 +9,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -32,7 +36,10 @@ class AppStageManagerTest {
         healthPath = "/healthz"
     )
 
-    private fun manager(root: File): AndroidAppManager {
+    private fun manager(
+        root: File,
+        opener: HttpSource.Opener = HttpSource.defaultOpener
+    ): AndroidAppManager {
         val registry = AppRegistry(File(root, AppRegistry.FILE_NAME), null)
         assertTrue(registry.upsert(spec()) is SpecResult.Ok)
         AppLayout(root, spec().id).ensure()
@@ -40,7 +47,8 @@ class AppStageManagerTest {
             rootDir = root,
             registry = registry,
             backupRoot = File(root, "app-backups"),
-            runtime = AppLauncher.Runtime(binary = File(root, "no-runtime"))
+            runtime = AppLauncher.Runtime(binary = File(root, "no-runtime")),
+            urlOpener = opener
         )
     }
 
@@ -227,6 +235,68 @@ class AppStageManagerTest {
             val label = result["zip"] as String
             assertFalse("a label must not carry a newline", label.contains('\n'))
             assertFalse("a label is not a file name in the drop-box", File(File(root, LocalSource.INCOMING), label).exists())
+        } finally {
+            manager.shutdown()
+        }
+    }
+
+    // --------------------------------------------------- https source (T-13)
+
+    /** The smallest connection a test can drive; the body is the archive. */
+    private fun connection(body: java.io.InputStream): HttpURLConnection =
+        object : HttpURLConnection(URL("https://example.test/wallet.zip")) {
+            override fun connect() {}
+            override fun disconnect() {}
+            override fun usingProxy(): Boolean = false
+            override fun getResponseCode(): Int = 200
+            override fun getInputStream(): java.io.InputStream = body
+            override fun getContentLengthLong(): Long = -1L
+        }
+
+    @Test
+    fun `a url stage becomes the tree deploy reads`() {
+        val root = root()
+        val manager = manager(
+            root,
+            HttpSource.Opener { connection(zipStream("wallet/server.js" to "// fetched")) }
+        )
+        try {
+            val result = manager.stageUrl(
+                "wallet-api",
+                "1.4.0",
+                "https://example.test/wallet-1.4.0.zip?token=s3cret"
+            )
+
+            assertEquals("stage should succeed: $result", true, result["ok"])
+            assertEquals("1.4.0", result["version"])
+            // The label is the host: a URL can carry a credential and this
+            // value reaches the program's log and the audit line.
+            assertEquals("example.test", result["zip"])
+            assertFalse((result["zip"] as String).contains("s3cret"))
+
+            val staging = ReleaseStore.stagingDir(AppLayout(root, "wallet-api"), "1.4.0")
+            assertTrue("the deploy reads this directory", staging.isDirectory)
+            assertEquals("// fetched", File(staging, "server.js").readText())
+            assertFalse(ReleaseStore.unpackingDir(AppLayout(root, "wallet-api"), "1.4.0").exists())
+        } finally {
+            manager.shutdown()
+        }
+    }
+
+    @Test
+    fun `a url stage for an unknown program opens nothing`() {
+        val root = root()
+        val opened = AtomicBoolean(false)
+        val manager = manager(
+            root,
+            HttpSource.Opener {
+                opened.set(true)
+                connection(zipStream("server.js" to "// fetched"))
+            }
+        )
+        try {
+            assertEquals("UNKNOWN_APP", code(manager.stageUrl("nobody", "1.4.0", "https://example.test/x.zip")))
+            assertFalse("nothing may be fetched for a program that does not exist", opened.get())
         } finally {
             manager.shutdown()
         }

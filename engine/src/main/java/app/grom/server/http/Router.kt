@@ -138,6 +138,17 @@ interface GromApi {
         mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
 
     /**
+     * Stages a deploy candidate fetched over HTTPS from an operator URL (T-13).
+     *
+     * A source like [appStage], and operator-only for the same reason: it
+     * produces `releases/<version>.staging/`, which becomes code a deploy may
+     * run. The operator names the URL; the server opens exactly that URL, with
+     * no redirect and no plain-`http` fallback.
+     */
+    fun appStageUrl(body: String): Map<String, Any?> =
+        mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
+
+    /**
      * The operator-only proxy to one hosted program (T-16).
      *
      * This plane is loopback and bearer-authenticated, so "operator only" is not
@@ -268,6 +279,7 @@ class Router(
         Action.APP_GATE -> ok(api.appGate(request.body))
         Action.APP_DEPLOY -> ok(api.appDeploy(request.body))
         Action.APP_STAGE -> ok(api.appStage(request.body))
+        Action.APP_STAGE_URL -> ok(api.appStageUrl(request.body))
         Action.AGENT_EXEC -> {
             val response = api.exec(requireOp(request.body), request.body)
             response.copy(
@@ -347,7 +359,8 @@ class Router(
         APP_ROLLBACK,
         APP_GATE,
         APP_DEPLOY,
-        APP_STAGE
+        APP_STAGE,
+        APP_STAGE_URL
     }
 
     private class Route(val action: Action, val methods: Set<String>)
@@ -383,7 +396,8 @@ class Router(
             "/grom/v1/apps/rollback" to Route(Action.APP_ROLLBACK, setOf("POST")),
             "/grom/v1/apps/gate" to Route(Action.APP_GATE, setOf("POST")),
             "/grom/v1/apps/deploy" to Route(Action.APP_DEPLOY, setOf("POST")),
-            "/grom/v1/apps/stage" to Route(Action.APP_STAGE, setOf("POST"))
+            "/grom/v1/apps/stage" to Route(Action.APP_STAGE, setOf("POST")),
+            "/grom/v1/apps/stage-url" to Route(Action.APP_STAGE_URL, setOf("POST"))
         )
     }
 }

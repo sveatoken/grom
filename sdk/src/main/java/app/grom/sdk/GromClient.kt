@@ -195,8 +195,10 @@ class GromClient(
          * server (D105-D107); API 13 adds hosted programs, their logs, and their
          * backup/restore (D126-D129); API 14 adds the release picker: staging an
          * archive the operator chose, deploying a staged version, and reading a
-         * program's releases (D144-D145).
+         * program's releases (D144-D145); API 15 adds staging from an HTTPS URL,
+         * and the rollback and health-gate actions the release list needs
+         * (D146-D147).
          */
-        const val API_VERSION: Int = 14
+        const val API_VERSION: Int = 15
     }
 }

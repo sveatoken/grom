@@ -319,6 +319,44 @@
     <string name="apps_pick_unavailable">No file manager answered the picker.</string>
     <string name="apps_pick_invalid">That file is not a document this app can read.</string>
 
+    <!-- Delivering a release from an HTTPS URL (API 15, D146). -->
+    <string name="apps_stage_url">Install from URL</string>
+    <string name="apps_stage_url_sub">Fetch a ZIP over HTTPS</string>
+    <string name="apps_stage_url_title">Install from URL</string>
+    <string name="apps_stage_url_hint">https://example.com/wallet-1.2.3.zip</string>
+    <string name="apps_stage_url_note">The phone fetches exactly this address: HTTPS only, no redirects, and a cap on the download. The URL is never stored or written to a log; only its host is.</string>
+    <string name="apps_stage_url_bad">That is not an HTTPS address. Use https:// followed by a host name.</string>
+    <string name="apps_stage_url_running">Staging %1$s from %2$s\u2026</string>
+
+    <!-- Releases, rollback and the health gate on the phone (API 15, D147). -->
+    <string name="apps_action_releases">Releases</string>
+    <string name="apps_action_gate">Check health now</string>
+    <string name="apps_action_rollback">Roll back to previous</string>
+    <string name="apps_releases_title">Releases of %1$s</string>
+    <string name="apps_releases_empty">No stored releases yet. A deploy creates one.</string>
+    <string name="apps_releases_broken">One of the pointers names a release that is not on disk.</string>
+    <string name="apps_release_row">%1$s \u00b7 %2$s</string>
+    <string name="apps_release_current">current</string>
+    <string name="apps_release_previous">previous</string>
+    <string name="apps_release_proven">proven</string>
+    <string name="apps_release_unproven">not proven</string>
+    <string name="apps_rollback_title">Roll back?</string>
+    <string name="apps_rollback_ask">This replaces %1$s with %2$s, restarts the program and makes %2$s current. Rolling forward again is only possible while the older release is still stored.</string>
+    <string name="apps_rollback_do">Roll back</string>
+    <string name="apps_rollback_none">There is no previous release to roll back to.</string>
+    <string name="apps_rollback_ok">Rolled back to %1$s</string>
+    <string name="apps_gate_title">Health gate</string>
+    <string name="apps_gate_passed">Passed: the program answered twice in a row.</string>
+    <string name="apps_gate_failed">Failed: the program exited while the gate was open.</string>
+    <string name="apps_gate_timed_out">Timed out: it did not answer within the grace window.</string>
+    <string name="apps_gate_unstable">Unstable: it answered, but not twice in a row.</string>
+    <string name="apps_gate_unknown">Unknown outcome (%1$s).</string>
+    <plurals name="apps_gate_measure">
+        <item quantity="one">%1$d of %2$d probe passed in %3$d ms.</item>
+        <item quantity="other">%1$d of %2$d probes passed in %3$d ms.</item>
+    </plurals>
+    <string name="apps_gate_summary">%1$s\n%2$s</string>
+
     <!-- Dashboard and collapsible sections (D56). -->
     <string name="ui_serving">Now serving</string>
     <string name="serve_control">Control plane</string>
