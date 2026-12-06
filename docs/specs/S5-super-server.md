@@ -862,3 +862,40 @@ one-rename rule MUST NOT be re-implemented for the picker.
   drop-box path, so it cannot land between a deploy's preflight and its rename.
 - The deploy that follows MUST be the one transaction the loopback route runs,
   and it MUST NOT be reachable on the data plane.
+
+### S5-R077 — a fetched archive is HTTPS, redirect-free and capped (D146)
+
+A deploy candidate that is fetched over the network MUST be produced by the
+same checked source that serves the drop-box and the picker (S5-R075,
+S5-R076); the transport adds its own rules and MUST NOT re-implement the
+archive checks.
+
+- The URL MUST be `https`. A plain `http://` URL MUST be refused with
+  `STAGE_URL_INSECURE` **before** a connection is opened. There MUST NOT be an
+  option that permits cleartext.
+- A `3xx` MUST be refused with `STAGE_HTTP_REDIRECT` and the `Location` MUST NOT
+  be followed.
+- The download MUST be capped twice: a declared `Content-Length` over the cap
+  MUST be refused before the body is read (`STAGE_HTTP_TOO_LARGE`), and the
+  bytes actually read MUST be counted against the same cap.
+- A transport failure MUST keep a transport code (`STAGE_HTTP_FAILED`), not
+  `STAGE_UNREADABLE`; the archive's own refusal codes MUST be unchanged.
+- The URL MUST NOT be stored, echoed into a dialog, or written to a log. The
+  only derived value allowed in a log line or a label is the host.
+- The staging tree MUST be produced by `LocalSource.stage` and MUST take the
+  per-program deploy lock; the download MUST NOT be reachable on the data plane.
+
+### S5-R078 — rollback and the health gate are phone actions from measured documents (D147)
+
+An operator MUST be able to roll a program back and to run the deploy health
+gate from the phone, and the screen MUST NOT invent either state.
+
+- The release list MUST be read from `appsReleasesJson`; a version is "current"
+  or "previous" only when the server's pointer says so, and a staged tree MUST
+  NOT be drawn as a release.
+- A rollback action MUST be offered only when a previous release exists, and its
+  confirmation MUST name the versions it replaces.
+- A gate result MUST be shown from the measured answer's outcome word; an
+  outcome the screen does not know MUST be shown as unknown, never as a success.
+- Both actions MUST be operator-only: `requireSameSigner()` Binder methods onto
+  the same engine methods the loopback routes run, with no data-plane route.

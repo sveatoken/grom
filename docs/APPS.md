@@ -249,18 +249,21 @@ taken one is **named**, never silently replaced.
 | `POST` | `/grom/v1/apps/gate` | `{"id": …}` — runs the deploy health gate on a running program (T-04) |
 | `POST` | `/grom/v1/apps/deploy` | `{"id": …, "version": "1.2.3"}` — the deploy transaction for a staged candidate (T-11) |
 | `POST` | `/grom/v1/apps/stage` | `{"id": …, "version": "1.2.3", "zip": "wallet.zip"}` — unpacks a ZIP from the drop-box into a staging tree (T-12, D144) |
+| `POST` | `/grom/v1/apps/stage-url` | `{"id": …, "version": "1.2.3", "url": "https://…"}` — fetches one HTTPS archive into a staging tree (T-13, D146) |
 
-All thirteen sit behind the existing bearer authentication; nothing
+Fourteen sit behind the existing bearer authentication; nothing
 unauthenticated was added. They live on the **control plane** (loopback only),
 like every other `/grom/v1/*` route — a hosted program is administered from the
 phone, never from the network.
 
 Seven of these actions are on the Binder surface as API 13 (`appsStatusJson`,
 `appsActionJson`, `appsInstallJson`, `appsLogsJson`, `appsBackupJson`,
-`appsBackupsJson`, `appsRestoreJson`), and API 14 adds the release picker
+`appsBackupsJson`, `appsRestoreJson`); API 14 adds the release picker
 (`appsStageJson`, `appsDeployJson`, `appsReleasesJson`), every one of them through
-`requireSameSigner()`. The remaining routes (`release`, `rollback`, `gate`) have
-**no** Binder method and no menu button, and stay on the loopback plane.
+`requireSameSigner()`. API 15 adds the HTTPS source (`appsStageUrlJson`) and the
+two release actions (`appsRollbackJson`, `appsGateJson`). Only `release` (the
+operator's "record the installed code" call) has **no** Binder method and stays on
+the loopback plane.
 `Meni → Hosted apps` is a view of the Binder surface: the lamps come from the
 published document, and an action is one exact word.
 
@@ -381,15 +384,14 @@ measurement.
 gate is an action on the loopback plane only, because it holds the program's
 health endpoint open for up to the grace window.
 
-There is no Binder method for the gate: the Binder API stops at 14 (the release
-picker), and a gate action would need API 15.
+API 15 adds `appsGateJson`, so the phone can run the same gate: *Check health
+now* in the program's dialog (§5.4g).
 
 **Built on top of it (T-11):** the staged cutover that starts a *candidate* on a
 temporary port, gates it, swaps it in and rolls back on failure — see §5.4c. The
-tree a deploy reads now has a producer for the ZIP case (§5.4d): a deploy no longer
-depends on an operator writing `releases/<version>.staging/` by hand. What still
-does not exist is the other half of T-12 (a directory source), T-13 (an HTTPS
-archive) and the picker/UI that hands an archive over (API 14).
+tree a deploy reads has three producers: the drop-box (§5.4d), the picker
+(§5.4e) and an HTTPS URL (§5.4f). What still does not exist is the directory
+source (the other half of T-12).
 
 ### 5.4c The deploy transaction (D136, T-11)
 
@@ -483,9 +485,9 @@ not a version and not a staging tree, so a refusal or a crash cannot leave
 something a deploy would start. `retain` reclaims a stale `.unpacking` directory
 with the stale staging trees it already swept.
 
-**What it does not do.** No directory source, no HTTPS archive (T-13), no
-signature check of the archive, and no dependency installation (there is no `npm`
-on the device — §2). The picker that hands the archive over is §5.4e.
+**What it does not do.** No directory source, no signature check of the archive,
+and no dependency installation (there is no `npm` on the device — §2). The picker
+is §5.4e and the HTTPS source is §5.4f; T-13 landed as phase 1AJ (D146).
 
 ### 5.4e The picker: a document, not a path (D145, API 14)
 
@@ -513,6 +515,52 @@ never used to build a `File`, so it cannot point anywhere.
 **The stream is closed on every path.** `LocalSource.stage` closes the caller's
 stream in a `finally` that covers the refusals decided before a byte is read. A
 refused pick therefore does not leak a descriptor.
+
+### 5.4f A candidate fetched over HTTPS (D146, API 15, T-13)
+
+The drop-box needs a shell and the picker needs the file on the phone. This is the
+network road: one operator URL, fetched and staged by the same archive source.
+
+| where | what |
+|---|---|
+| the source | `apps/source/HttpSource.kt` — one HTTPS URL, no redirect, a capped download, then `LocalSource.stage` |
+| the manager | `AndroidAppManager.stageUrl(id, version, url)` — the same `deployLock` and the same answer as the other two sources |
+| the route | `POST /grom/v1/apps/stage-url` with `{"id","version","url"}`, loopback only, audited `apps.stage` / `apps.stage.failed` |
+| the Binder | API 15 `appsStageUrlJson`, behind `requireSameSigner()` |
+| the screen | *Hosted apps → Install from URL* — program, URL and version; the scheme is checked before the call |
+
+**The transport's rules, and why each exists:**
+
+| rule | code | why |
+|---|---|---|
+| only `https://` | `STAGE_URL_INSECURE` | the archive becomes code the launcher may run; cleartext can be rewritten in transit, and there is no flag that permits it |
+| a `3xx` is refused, the `Location` is not followed | `STAGE_HTTP_REDIRECT` | a signed query would be replayed to a host the operator did not choose |
+| the declared `Content-Length` over the cap | `STAGE_HTTP_TOO_LARGE` | refused before the body is read |
+| the bytes actually read over the cap | `STAGE_HTTP_TOO_LARGE` | a lying header cannot smuggle a decompression bomb |
+| a read or connection failure | `STAGE_HTTP_FAILED` | a transport failure is not an unreadable archive |
+| a URL that will not parse, has no host, or carries user-info | `STAGE_URL_INVALID` | the source never opens an address it cannot name |
+
+Every archive-level refusal is still the table in §5.4d, because the body goes
+through `LocalSource`. The URL is never stored or logged; the only value derived
+from it that may reach a log line or a label is the **host**.
+
+### 5.4g Rollback and the gate from the phone (D147, API 15)
+
+The release list API 14 added was read-only on the phone. API 15 adds the two
+actions the list exists for, and a pure model (`ui/ReleaseModel.kt`) that decides
+what the screen may offer.
+
+| where | what |
+|---|---|
+| the model | `ui/ReleaseModel.kt` — the release view, the rollback rule, the gate summary, the two bodies; no `android.*` |
+| the list | *Releases* reads `appsReleasesJson`: a version is `current` or `previous` only when the pointer says so |
+| the actions | *Check health now* → `appsGateJson` (program dialog); *Roll back to previous* → `appsRollbackJson` (only inside *Releases*, when a previous release exists) |
+| the confirmation | names both versions, from the same read the list used; a rollback is offered only when `previous` is non-null |
+| the verdict | read from the measured answer; an outcome word the screen does not know is shown as unknown, never "passed" |
+
+Neither action adds a route: both call the same engine methods as
+`POST /grom/v1/apps/rollback` and `POST /grom/v1/apps/gate`, and neither is
+reachable on the data plane.
 
 ## 5.5 Backup, restore, and the wake lock
 

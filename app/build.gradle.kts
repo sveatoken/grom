@@ -20,8 +20,8 @@ android {
         applicationId = "app.grom.server"
         minSdk = 26
         targetSdk = 36
-        versionCode = 42
-        versionName = "0.40.0"
+        versionCode = 43
+        versionName = "0.41.0"
 
         // The standalone app is the full server, so it carries the mesh profile
         // (D115): Bluetooth and Wi-Fi Direct are part of what Grom is. An

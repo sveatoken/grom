@@ -3827,3 +3827,110 @@ had **no** section for API 13 at all. It now has §17a (API 13) and §17b (API 1
 `docs/APPS.md` §5.4 said "All twelve" control routes and did not list
 `/grom/v1/apps/stage`, which exists since D144; it is listed now, with the six
 Binder methods that were missing from its "no Binder method" paragraph.
+
+## D146 — A candidate can be fetched over HTTPS, and the transport's rules are its own
+
+**Status:** implemented and measured on the JVM; **not measured on a device**.
+
+**The problem.** 1AH and 1AI made a ZIP into a staging tree and let the phone
+hand one over, but both roads need the archive to be on the device. A release
+built by CI lives at a URL. The other half of T-12 (a directory source) has a
+different shape and its own work; T-13 is the URL, and it is the one the plan
+named next.
+
+**The decision.** `apps/source/HttpSource.kt` (new) is a second producer of the
+same staging tree. It fetches exactly one operator-supplied URL and hands the
+body to the same `LocalSource.stage`; it adds transport policy, never a second
+set of archive checks.
+
+1. **HTTPS only.** `http://` answers `STAGE_URL_INSECURE` **before** a socket is
+   opened. The archive becomes code the launcher may run, and a phone that
+   fetches it over cleartext can have the deploy rewritten in transit. There is
+   no "allow insecure" flag.
+2. **No redirects.** A `3xx` is `STAGE_HTTP_REDIRECT`; a `Location` is never
+   followed. A signed query string would otherwise be replayed to a host the
+   operator did not choose, and "what this deploy fetched" would stop being
+   nameable.
+3. **Two caps, each in its own place.** The declared `Content-Length` is
+   checked first when present; the stream is then counted **as it is read**, so
+   a header that claims `1` cannot smuggle a gigabyte. Over the cap the download
+   stops with `STAGE_HTTP_TOO_LARGE`. The ceiling on bytes **written** stays
+   `LocalSource`'s.
+4. **A transport failure keeps its own code.** `LocalSource` reports a read
+   failure as `STAGE_UNREADABLE`, because it cannot know where the bytes came
+   from. A tracker in `HttpSource` does know, and the answer becomes
+   `STAGE_HTTP_FAILED` (or `STAGE_HTTP_TOO_LARGE`) instead of blaming the
+   archive.
+5. **The URL is never stored or logged.** The only value derived from it that
+   may reach a log line is its **host**, because a path or a query can carry a
+   credential.
+6. **The connection is closed on every path**, including the refusals decided
+   before a byte is read; the stream is closed by `LocalSource.stage`, which
+   owns it from the hand-over.
+
+The surface is API 15: `appsStageUrlJson`, plus the loopback route
+`POST /grom/v1/apps/stage-url` and *Hosted apps → Install from URL*. There is
+**no data-plane route**, for the same reason a ZIP stage has none. No new
+dependency: `java.net` is the platform's own.
+
+**What this deliberately does not do.** No directory source (the other half of
+T-12), no digest or signature of the archive, no mirror or fallback URL, no
+proxy configuration, no automatic retry. A refused fetch is a stable code the
+operator acts on.
+
+**Proven here.** `HttpSourceTest` **14** cases: `http://` refused before the
+opener is called, a missing host, a URL carrying a credential, a scheme matched
+without regard to case, the label being the host and never the URL, a redirect,
+a non-200 status, a declared length over the cap refused before the body is
+read, a body over the cap stopped while it is read, a read failure keeping
+`STAGE_HTTP_FAILED`, a connection failure, a body that is not an archive, a
+valid archive becoming the staging tree, and the version being checked before
+the connection is opened. Plus `AppStageManagerTest` **+2** (a URL stage becomes
+the tree a deploy reads and its label is the host; an unknown program opens
+nothing) and `StagePickTest` **+3** (only `https` with a host, the host shown
+and the query not, and the exact body fields). Policy #169 and #171.
+
+**Found on the way.** The AIDL and `S4` said `appsReleasesJson` returns "the
+stored releases ... staged candidates included". `ReleaseStore.releases()`
+filters to directories whose name is a valid version, so a `<version>.staging`
+tree is **not** in that list. The claim was corrected in both places rather than
+changing the code: a staged tree is not a release until a deploy promotes it.
+
+## D147 — The phone can roll back and measure, from the same documents the routes publish
+
+**Status:** implemented and measured on the JVM; **not measured on a device**.
+
+**The problem.** T-03 and T-04 shipped rollback and the deploy health gate as
+loopback routes. 1AI's release list was read-only on the phone, so the two
+operations an operator reaches for when a deploy goes wrong still needed a
+shell — exactly the gap 1AI closed for staging.
+
+**The decision.** API 15 adds `appsRollbackJson` and `appsGateJson`; the hosted
+program's dialog gains *Releases* and *Check health now*, and the Releases
+dialog offers *Roll back to previous* only when the server reports a previous
+release. A new pure `ui/ReleaseModel.kt` decides the screen's rules on the JVM.
+
+1. **A rollback is offered only when there is a previous release.** The server
+   would answer `NOTHING_TO_ROLL_BACK` anyway, but a button that is always
+   present teaches the operator to press a refusal.
+2. **A staged candidate is not drawn as a release.** It is not one until a
+   deploy promotes it, and the server's document does not contain it.
+3. **The confirmation names both versions**, from the same read the list used,
+   so it cannot name a release the server will not restore.
+4. **A gate outcome is never inferred.** `proven` and the outcome word are read
+   from the measured answer; a word the model does not know is shown as
+   unknown, never rounded up to "passed".
+5. **Both actions are operator-only.** They are `requireSameSigner()` Binder
+   calls onto the same methods the loopback routes run; there is no new route
+   and no data-plane path.
+
+**Proven here.** `ReleaseModelTest` **11** cases (a missing document is no view,
+the pointers, a proven flag read rather than assumed, the rollback rule, a
+broken pointer, an entry without a version skipped, the exact one-field bodies,
+a measured verdict, a refusal is not a verdict, an unknown outcome word, and the
+encoder the bodies use). `RouterTest` **+1** covers the new `stage-url` route:
+token required, body carried, `GET` refused. `GromClientContractTest` moves to
+API 15. Policy #170 and #171.
+
+**Found on the way.** The `appsReleasesJson` KDoc in `IGromServer.aidl` and
+`S4` claimed staged candidates are included; they are not (recorded under D146).

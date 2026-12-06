@@ -77,7 +77,8 @@ signature get all of them in F1. The interface also declares
 ### S4-R012
 `apiVersion()` returns `1` for F1. Clients MUST check it before assuming a
 method exists. API 2 returns `2` (S4-R028). Each later API section states the
-value it adds; the current contract is API 14, so the value is `14` (§17a–§17b).
+value it adds; the current contract is API 15, so the value is `15`
+(§17a–§17c).
 
 ### S4-R013
 `auditTail(int)` clamps `maxEntries` to 1…200, matching S2-R018.
@@ -131,7 +132,7 @@ matching signature is sufficient.
 ### S4-R021
 `testapps/samecert` is signed with the Grom test key. On a device where Grom is
 installed, it MUST bind and its listener MUST fire `onConnected(apiVersion)` with
-the contract version the server implements (`14` in API 14, §17c).
+the contract version the server implements (`15` in API 15, §17a–§17c).
 
 ### S4-R022
 `testapps/foreigncert` is signed with a different key. `bindService` MUST return
@@ -538,7 +539,7 @@ without a shell. All three apply `requireSameSigner()`.
 |---|---|
 | `appsStageJson(json)` | `{id, version, uri, name?}`: unpacks the archive a `content://` picker result points at into `releases/<version>.staging/` |
 | `appsDeployJson(json)` | `{id, version}` plus optional gate bounds: the deploy transaction for a staged candidate |
-| `appsReleasesJson(json)` | `{id}`: the stored releases of one program, staged candidates included |
+| `appsReleasesJson(json)` | `{id}`: the stored releases of one program and its two pointers (a staged candidate is not a release and is not listed) |
 
 ### S4-R062 — an archive is staged from a document, never from a path
 `appsStageJson` MUST accept only a `content://` URI and MUST open it in the
@@ -554,6 +555,37 @@ log line.
 
 `appsDeployJson` MUST run the same transaction the loopback route runs, MUST be
 operator-only for the same reason, and MUST NOT be reachable on the data plane.
+
+## 17c. API 15 — the HTTPS source and the release actions (D146–D147)
+
+API version **15** adds the three methods the phone needs to fetch a candidate
+and to operate the release list it already reads. All three apply
+`requireSameSigner()`.
+
+| Method | Meaning |
+|---|---|
+| `appsStageUrlJson(json)` | `{id, version, url}`: fetches one HTTPS archive and stages it into `releases/<version>.staging/` |
+| `appsRollbackJson(json)` | `{id}`: rolls the program back to its `previous` release and answers the version that is live now |
+| `appsGateJson(json)` | `{id, required?, graceMs?, intervalMs?}`: runs the deploy health gate on a running program and answers the measured verdict |
+
+### S4-R063 — a fetched archive is a transport, not a second staging body
+`appsStageUrlJson` MUST hand the fetched body to the same checked source the
+drop-box and the picker use (S5-R075–S5-R077). The URL MUST be `https`, a
+redirect MUST be refused, and the download MUST be capped; those rules live in
+the engine and MUST NOT be re-implemented in the service or the screen. A
+refusal MUST be an `ApiException` with the stable code and MUST leave nothing a
+deploy could pick up.
+
+The URL MUST NOT be stored, returned in the answer, or written to a log or an
+audit line; only its host may appear as a label.
+
+### S4-R064 — the screen acts on measured documents, never on its own state
+`appsRollbackJson` and `appsGateJson` MUST run the same engine methods as the
+loopback routes `POST /grom/v1/apps/rollback` and `POST /grom/v1/apps/gate`.
+The screen MUST offer a rollback only when `appsReleasesJson` reports a
+`previous` release, and MUST display a gate outcome from the measured answer
+without rounding an unknown word up to success. Neither action may exist on the
+data plane.
 
 ## 18. The embed layer a host calls (D88–D90)
 

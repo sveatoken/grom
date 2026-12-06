@@ -45,24 +45,27 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1AG — an app key is named, scoped and revoked one at a time** | **done** | `app/.../ui/BearerKeyModel.kt` (new, pure Kotlin, no `android.*`) derives the grantable list from `PeerScope.PEER_GRANTABLE`, normalises the label (blank → `app`, too long refused, never truncated), validates the ticked scopes (empty, unknown or non-grantable are refused), builds the list rows (label, id, stored scopes, `unreadable` when the list cannot be decoded) and revokes exactly one key by id (`null` for an id that is not present). The create dialog takes a label and a checkbox per grantable permission; the list names every key and the revoke path is a picker plus a confirmation that names the one key, with "Revoke all" kept inside the picker. The secret is still shown once and never read back. D143, S5-R074 |
 | **1AH — a candidate arrives as a ZIP, and becomes a staging tree in one rename** | **done** | `apps/source/LocalSource.kt` (new) is the first producer of the `releases/<version>.staging/` tree T-11 consumes: it unpacks a ZIP the operator dropped in `files/grom/apps/.incoming/`, refusing an unsafe entry name (absolute, `..`, `.`, empty segment, colon, NUL) rather than normalising it, counting bytes **written** against the store's own ceilings, and leaving the store's disk margin; extraction lands in `releases/<version>.unpacking/` and becomes `.staging/` with one `renameTo` only after the whole archive was read and the entry point found, so a refusal or a crash leaves nothing a deploy would start; a single wrapper directory is unwrapped only when the entry point is missing at the root and present inside it. `AndroidAppManager.stage()` resolves a bare name inside the drop-box and takes the same `deployLock` as `deploy()`; `POST /grom/v1/apps/stage` is operator-only with no data-plane route. No new dependency (`java.util.zip`), no Binder method, no UI, no `API_VERSION` change. D144, S5-R075 |
 | **1AI — the picker hands over a document, and the phone finishes the deploy** | **done** | `ui/StagePick.kt` (new, pure Kotlin) decides the three rules on the JVM: the version offered is the store's own grammar (`ReleaseStore.isValidVersion`), the archive's name only *suggests* one, and only `content://` is a document the service may open. API 14 adds `appsStageJson`, `appsDeployJson` and `appsReleasesJson`, all behind `requireSameSigner()`; the service is the only layer with a `ContentResolver`, so it opens the picked stream and calls the same `stageInput` body the drop-box uses — every D144 check, one code path. *Hosted apps → Deliver a release* picks a ZIP, names the program and version, stages, then offers the real deploy transaction. The picker path exposed a descriptor leak in `LocalSource.stage` (the caller's stream stayed open on the four refusals decided before a read), now closed on every path. No new route, no new dependency, no directory or HTTPS source (T-13). D145, S4-R062 |
+| **1AJ — a candidate can be fetched over HTTPS, and the transport's rules are its own** | **done** | `apps/source/HttpSource.kt` (new, pure Kotlin) is the second producer of the staging tree: one operator URL, **HTTPS only** (`http://` is refused before a socket is opened), **no redirect** (a `3xx` is a refusal, not a second host), and a **cap on the download** checked against the declared length first and against the bytes actually read second; the body is then handed to the same `LocalSource.stage`, so the archive checks are not re-implemented. A read failure keeps a transport code (`STAGE_HTTP_FAILED`/`STAGE_HTTP_TOO_LARGE`) instead of becoming `STAGE_UNREADABLE`; the URL is never stored or logged, only its host is a label. `AndroidAppManager.stageUrl()` takes the same `deployLock`; `POST /grom/v1/apps/stage-url` is loopback-only and API 15 adds `appsStageUrlJson`; *Hosted apps → Install from URL* is the screen. No new dependency. D146, S4-R063, S5-R077 |
+| **1AK — the phone can roll back and measure, from the same documents the routes publish** | **done** | `ui/ReleaseModel.kt` (new, pure Kotlin) is the only place that decides the three screen rules: a rollback is offered only when the server reports a `previous` release, a staged candidate is not drawn as a release (it is not one until a deploy promotes it), and a gate outcome is read from the measured answer — an unknown word is unknown, never "passed". The hosted program's dialog gains *Releases* and *Check health now*, and the Releases dialog offers *Roll back to previous* only when the server reports a previous release, naming both versions in the confirmation. API 15 adds `appsRollbackJson` and `appsGateJson`, `requireSameSigner()` methods onto the same engine methods the loopback routes run. No new route, no data-plane path. D147, S4-R064, S5-R078 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
-| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the thirteen `/grom/v1/apps/*` control routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB. Still missing: dependency installation, the ways an operator hands Grom a candidate (the T-12 ZIP source landed as 1AH, but its picker/UI is API 14; the directory source and T-13 are not built), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
+| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the fourteen `/grom/v1/apps/*` control routes, Binder API 15, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB, the candidate sources are 1AH/1AJ, and 1AK adds rollback and the gate to the phone. Still missing: dependency installation, the **directory** source (the last half of T-12), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
 | **4 — multi-device** | blocked by 3 | `cluster/` — identity/pairing delivered as 1F and the hub as 1G; placement, discovery and a phone-side roster remain |
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.40.0` (versionCode 42). **Phase 1AH** (a deploy candidate
-that arrives as a ZIP, D144) and **phase 1AI** (the system picker, API 14 and the
-*Hosted apps → Deliver a release* flow, D145) are released as `v0.40.0` and are
-described in §20 and §21. 1AI raises `GromClient.API_VERSION` from 13 to 14 and
-adds three Binder methods; it adds no route and no dependency. The fifteen gates
-in `tools/run-gates` are the baseline; every phase below adds tests, not gates
-that replace them.
+Current version: `0.41.0` (versionCode 43). **Phase 1AJ** (a deploy candidate
+fetched over HTTPS, T-13, D146) and **phase 1AK** (rollback and the health gate
+on the phone, API 15, D147) are released as `v0.41.0` and are described in §22
+and §23. 1AJ adds one loopback route and no dependency; 1AK adds two Binder
+methods and no route. Together they raise `GromClient.API_VERSION` from 14 to 15
+and add three Binder methods. The fifteen gates in `tools/run-gates` are the
+baseline; every phase below adds tests, not gates that replace them.
 
-**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD, 1AE, 1AF, 1AG, 1AH and
-1AI are released as `v0.33.0`, `v0.34.0`, `v0.35.0`, `v0.36.0`, `v0.37.0`,
-`v0.38.0`, `v0.39.0` and `v0.40.0`.** They are described in §13–§21.
+**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD, 1AE, 1AF, 1AG, 1AH,
+1AI, 1AJ and 1AK are released as `v0.33.0`, `v0.34.0`, `v0.35.0`, `v0.36.0`,
+`v0.37.0`, `v0.38.0`, `v0.39.0`, `v0.40.0` and `v0.41.0`.** They are described
+in §13–§23.
 "Done" on a row means the code and its JVM tests are in the tagged tree and the
 release workflow built and published both APKs — not that anything was measured
 on a physical phone (B2). For 1AC specifically, the live edge was exercised from
@@ -72,13 +75,14 @@ the host key and a request carried end to end through the tunnel were measured
 §15.3 rather than smoothed over. The renewal moment of a full 60-minute session
 and everything on a physical device were not measured.
 
-**The next concrete action** is **the directory source (the rest of T-12), then
-T-13**. The ZIP half of T-12 landed as 1AH and the way an operator **hands** Grom
-the archive landed as 1AI (`ACTION_GET_CONTENT` → `appsStageJson` → the same
-`LocalSource`, plus the *Deliver a release* flow and the deploy that follows), so
-a phone can now deliver and deploy a release without a shell. A **directory**
-source still needs a recursive SAF walk, and T-13 (an HTTPS archive) is a
-separate decision and is not started. T-16/T-17, T-03 and T-11
+**The next concrete action** is **the directory source (the last half of T-12)**.
+The ZIP half landed as 1AH, the way an operator **hands** Grom the archive
+landed as 1AI (`ACTION_GET_CONTENT` → `appsStageJson` → the same `LocalSource`),
+and the network road landed as 1AJ (`appsStageUrlJson` → `HttpSource` →
+`LocalSource`; HTTPS only, no redirect, capped). A **directory** source still
+needs a recursive SAF walk and (on the current dependency policy) either
+`androidx.documentfile` or a hand-written `DocumentsContract` recursion. T-13 is
+no longer open. T-16/T-17, T-03 and T-11
 landed as 1Y, 1Z and 1AB; 1AC added the public URL and the static bearer key
 (D137, D138) and is released as `v0.35.0`; 1AD audited both and fixed the defects
 it found (D139) in `v0.36.0`; 1AE fixed the SSH check path (D141) in `v0.37.0`;
@@ -235,7 +239,8 @@ proven against a real SSH implementation on the JVM, not on device hardware.
 ### Phase 1B — core hardening — **code-complete (runtime half), not closed**
 
 Phase 1B is **not** the next phase: §1 row 1B records it as `done (runtime half)`,
-and the next concrete action named in §1 is T-12/T-13 (T-11 landed as 1AB). This section used to say
+and the next concrete action named in §1 is the directory source (the last half
+of T-12; T-13 landed as 1AJ). This section used to say
 `next` while the table below named test classes that do not exist in the tree, so
 a reader could believe eight gates were green when four of them were only planned.
 The table below is the state that is real on this tree after 1Z, and it names a file only
@@ -1078,7 +1083,7 @@ Tasks closed, each mapped to the class that actually exists:
 | T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 168), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 171), `docs/APPS.md`.
 
 ---
 
@@ -1112,7 +1117,7 @@ Still open, and why:
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 168), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 171), `docs/APPS.md`.
 
 ---
 
@@ -1156,7 +1161,7 @@ hostname for which client) — the tunnel or a relay remains how the world reach
 the data plane; and the deploy transaction (T-11), which landed as phase 1AB (§14)
 in, now has a gate (T-04, §13), and still has no source (T-12/T-13).
 
-Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 168), `GatewayTest` (15
+Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 171), `GatewayTest` (15
 cases against a real loopback program), `AppsRouterTest` (13 cases), `docs/APPS.md`
 §5.4a, `docs/specs/S5-super-server.md` S5-R066.
 
@@ -1215,7 +1220,7 @@ pointers are flipped, and the program is started again. No network, no compiler.
 A start that fails after the swap is reported **beside** the rollback, not folded
 into it: the version did change, and hiding that would hide which one is on disk.
 
-Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 168), `ReleaseStoreTest`
+Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 171), `ReleaseStoreTest`
 (34 cases on the JVM, 23 when 1Z landed), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
 (13 cases), `RouterTest` (`AppsRoutesTest` adds the three control-plane routes),
 `docs/APPS.md` §5.4a, `docs/specs/S5-super-server.md` S5-R067.
@@ -1274,7 +1279,7 @@ changes. The streak, not the running total, is what passes the gate.
 landed as **1AB** (§14); the sources that produce a candidate (T-12/T-13); a UI
 action for `prove`/`requireGate`; and any measurement on a physical phone.
 
-Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 168), `HealthGateTest`
+Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 171), `HealthGateTest`
 (15 cases), `HealthGateRunnerTest` (6 cases), `AppProbeTest` (6 cases against a
 real loopback `ServerSocket`), `AppHealthGateManagerTest` (7 cases, three of them
 exercising a real spawn, and one of those answering it on the port the manager
@@ -1815,3 +1820,92 @@ byte-identically.
    deploy's two health gates are still the only proof of the code.
 4. **No rollback or gate button.** Those remain loopback routes; API 14 exposes
    the release list but not a rollback action.
+
+---
+
+## 22. A candidate fetched over HTTPS (D146, T-13)
+
+Phase **1AJ**, released as `v0.41.0`. 1AH produced a staging tree from a ZIP and
+1AI let the phone hand one over, but both need the archive on the device. This
+phase is the network road, and it adds transport policy on top of the archive
+rules rather than beside them.
+
+| The piece | File | What it is |
+|---|---|---|
+| The source | `engine/.../apps/source/HttpSource.kt` (new, pure Kotlin) | one HTTPS URL, no redirect, a capped download, then the same `LocalSource.stage` |
+| The manager | `AndroidAppManager.stageUrl()` | the host-only label, the shared `deployLock`, the same `stageAnswer` |
+| The route | `POST /grom/v1/apps/stage-url` | loopback only; no data-plane route |
+| The Binder | API 15 `appsStageUrlJson` | `{id, version, url}`, behind `requireSameSigner()` |
+| The screen | *Hosted apps → Install from URL* | program, URL and version; scheme checked before the call |
+
+### 22.1 The transport rules, and why each one exists
+
+1. **HTTPS only, checked before the socket.** `http://` is `STAGE_URL_INSECURE`.
+   There is no flag that permits cleartext: the archive becomes code the
+   launcher may run, and a phone fetching it over cleartext can have the deploy
+   rewritten in transit.
+2. **No redirects.** A `3xx` is `STAGE_HTTP_REDIRECT`. A signed query string
+   would otherwise be replayed to a host the operator did not choose.
+3. **Two caps.** A declared `Content-Length` over the cap is refused before the
+   body is read; the stream is counted as it is read, so a lying header cannot
+   smuggle a bomb. The ceiling on bytes **written** stays `LocalSource`'s.
+4. **Transport failures keep a transport code.** `LocalSource` cannot know where
+   a read failure came from and answers `STAGE_UNREADABLE`; a tracker in
+   `HttpSource` turns that into `STAGE_HTTP_FAILED` (or `STAGE_HTTP_TOO_LARGE`).
+5. **The URL never leaves the call.** The only derived value allowed in a log
+   line or a label is the host; the URL itself is not stored anywhere.
+
+### 22.2 Proven here
+
+`HttpSourceTest` **14** cases; `AppStageManagerTest` **+2**; `StagePickTest`
+**+3**; `RouterTest` **+1** (the route requires the token, carries the body and
+refuses a `GET`). `GromClientContractTest` moves to API 15. Policy **#169** and
+**#171**.
+
+### 22.3 Not proven, and deliberately not done
+
+1. **No physical phone** — the URL dialog, a real fetch over a mobile network and
+   the download under Doze are unmeasured (B2).
+2. **No directory source** (the other half of T-12), no digest or signature of
+   the archive, no mirror, no proxy, no retry.
+3. **No live HTTPS fetch was measured from this environment.** The transport's
+   rules are asserted against an injected opener; the platform connection itself
+   is `HttpsURLConnection`, which is the platform's own code.
+
+---
+
+## 23. The phone can roll back and measure (D147, API 15)
+
+Phase **1AK**, released as `v0.41.0`. T-03 and T-04 shipped rollback and the
+health gate as loopback routes; the release list 1AI added was read-only on the
+phone. This phase closes the loop.
+
+| The piece | File | What it is |
+|---|---|---|
+| The rules | `app/.../ui/ReleaseModel.kt` (new, pure Kotlin) | the release view, the rollback rule, the gate summary, the two bodies |
+| The Binder | API 15 `appsRollbackJson`, `appsGateJson` | the same engine methods the loopback routes run, behind `requireSameSigner()` |
+| The screen | the hosted program's dialog | *Releases* and *Check health now*; the Releases dialog offers *Roll back to previous* only when a previous release exists |
+
+### 23.1 The rules the model keeps
+
+- A rollback is offered only when `previous` is non-null. The server would refuse
+  it anyway, but a button that is always present teaches the operator to press a
+  refusal.
+- A staged candidate is not drawn as a release; it becomes one when a deploy
+  promotes it.
+- The confirmation names both versions, from the same read the list used.
+- A gate outcome is read, never inferred: an unknown word is unknown, not
+  "passed".
+
+### 23.2 Proven here
+
+`ReleaseModelTest` **11** cases; policy **#170** and **#171**;
+`GromClientContractTest` moved to API 15 (shared with §22).
+
+### 23.3 Not proven, and deliberately not done
+
+1. **No physical phone** — the three dialogs, the spinner and a rollback under
+   Doze are unmeasured (B2).
+2. **No release pinning or pruning UI**, no "promote this release" action, no
+   gate scheduling. The list shows what the store reports; the actions are the
+   two the routes already had.
