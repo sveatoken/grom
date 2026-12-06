@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -18,6 +19,7 @@ import android.os.Process
 import android.util.Log
 import app.grom.engine.R
 import app.grom.server.ServerRuntime
+import app.grom.server.apps.source.LocalSource
 import app.grom.server.embed.EmbedNotification
 import app.grom.server.embed.NotificationAction
 import app.grom.server.http.ApiException
@@ -341,6 +343,85 @@ class GromService : Service() {
         override fun appsRestoreJson(json: String?): String {
             requireSameSigner()
             return Json.encode(runtime.appRestore(json.orEmpty()))
+        }
+
+        /**
+         * API 14 (D145): stages a release from a file the operator picked.
+         *
+         * The body is `{id, version, uri, name?}`. [uri] must be a `content://`
+         * document from the system picker: the stream is opened here, in the
+         * service, because this is the only layer with a `ContentResolver`, and
+         * it is handed to the same staging path the drop-box uses. A `file://`
+         * or a bare path is refused with `STAGE_PICK_INVALID` rather than
+         * guessed at — an operator who picked a file gets a `content://` URI, and
+         * anything else did not come from the picker.
+         *
+         * The stream is closed by `LocalSource.stage` on every path, including
+         * the refusals that are decided before a byte is read.
+         */
+        override fun appsStageJson(json: String?): String {
+            requireSameSigner()
+            val body = JsonParser.parseObjectOrNull(json.orEmpty())
+                ?: throw IllegalStateException("GROM_E_BAD_REQUEST: a body is required")
+            val id = body["id"] as? String
+            val version = body["version"] as? String
+            val uri = body["uri"] as? String
+            if (id.isNullOrEmpty() || version.isNullOrEmpty() || uri.isNullOrEmpty()) {
+                throw IllegalStateException("GROM_E_BAD_REQUEST: id, version and uri are required")
+            }
+            val name = body["name"] as? String ?: ""
+            val stream = openPicked(uri)
+                ?: throw IllegalStateException(
+                    "GROM_E_${LocalSource.Codes.PICK_INVALID}: the picked file is not a content:// document"
+                )
+            return try {
+                Json.encode(runtime.appStageStream(id, version, name, stream))
+            } catch (failure: ApiException) {
+                throw IllegalStateException("GROM_E_${failure.code}: ${failure.message}")
+            }
+        }
+
+        /**
+         * API 14 (D145): deploys a staged version, so the picker flow can finish
+         * on the phone.
+         *
+         * The body is `{id, version}`; the optional health-gate bounds are passed
+         * through unchanged. The transaction is the same one the loopback route
+         * runs, and it is operator-only for the same reason.
+         */
+        override fun appsDeployJson(json: String?): String {
+            requireSameSigner()
+            val parsed = JsonParser.parseObjectOrNull(json.orEmpty())
+            val id = parsed?.get("id") as? String
+            val version = parsed?.get("version") as? String
+            if (id.isNullOrEmpty() || version.isNullOrEmpty()) {
+                throw IllegalStateException("GROM_E_BAD_REQUEST: id and version are required")
+            }
+            return Json.encode(runtime.appDeploy(json.orEmpty()))
+        }
+
+        /** API 14 (D145): the stored releases of one program, staged ones included. */
+        override fun appsReleasesJson(json: String?): String {
+            requireSameSigner()
+            val parsed = JsonParser.parseObjectOrNull(json.orEmpty())
+            val id = parsed?.get("id") as? String
+                ?: throw IllegalStateException("GROM_E_BAD_REQUEST: id is required")
+            return Json.encode(runtime.appReleases(id))
+        }
+
+        /**
+         * Opens a picker result, or answers null.
+         *
+         * Only `content://` is accepted. A `file://` URI from a stray intent, a
+         * bare path, or a document provider that refuses the read all answer
+         * null, and the caller turns that into one stable code instead of a
+         * stack trace. The transient read grant the picker gave the activity
+         * belongs to this app's uid, so it covers the service too.
+         */
+        private fun openPicked(raw: String): java.io.InputStream? {
+            val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
+            if (uri.scheme != "content") return null
+            return runCatching { contentResolver.openInputStream(uri) }.getOrNull()
         }
 
         /**

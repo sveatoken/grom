@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package app.grom.server.apps
 
+import app.grom.server.apps.source.LocalSource
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.InetSocketAddress
@@ -32,7 +36,13 @@ class AndroidAppManager(
     private val backupRoot: File,
     private val runtime: AppLauncher.Runtime,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val logSink: (String) -> Unit = {}
+    private val logSink: (String) -> Unit = {},
+    /**
+     * The drop-box a ZIP source reads from (T-12), a sibling of every program's
+     * directory. A dotted name cannot collide with a program id (`AppSpec.ID_PATTERN`
+     * requires a leading letter), which is why it is dotted.
+     */
+    private val incomingDir: File = File(rootDir, LocalSource.INCOMING)
 ) {
 
     private class Running(
@@ -328,6 +338,134 @@ class AndroidAppManager(
         recordGate(id, verdict)
         return gateAnswer(id, verdict)
     }
+
+    /**
+     * Stages a candidate from a ZIP archive (T-12, master plan §G.4).
+     *
+     * [zipName] is a **bare file name** inside [incomingDir], never a path: the
+     * drop-box is the only place this method reads an archive from, so an
+     * operator (or a bug) cannot ask the server to unpack a file it happened to
+     * be able to open. The name is checked by [LocalSource.safeName] before a
+     * `File` is built from it.
+     *
+     * The artefact is unpacked into `releases/<version>.unpacking/` and becomes
+     * `releases/<version>.staging/` with one rename, which is exactly the input
+     * [deploy] consumes. A refusal leaves neither behind: nothing that a deploy
+     * could pick up is ever half-written.
+     *
+     * **One at a time.** Staging takes the same [deployLock] as [deploy], so an
+     * unpack cannot land between a deploy's preflight and its rename — the two
+     * operations both own the `releases/` directory of the same program.
+     */
+    fun stage(id: String, version: String, zipName: String): Map<String, Any?> {
+        val spec = registry.get(id) ?: return error("UNKNOWN_APP", id)
+        val name = LocalSource.safeName(zipName)
+            ?: return error(LocalSource.Codes.UNSAFE_NAME, id)
+        val archive = File(incomingDir, name)
+        if (!archive.isFile) return error(LocalSource.Codes.ARCHIVE_MISSING, id)
+        return stageInput(spec, version, name, FileInputStream(archive))
+    }
+
+    /**
+     * Stages a candidate whose archive is already open (API 14, D145).
+     *
+     * The system picker hands back a `content://` stream, not a path, so there is
+     * no file in the drop-box to name. The stream is unpacked by exactly the same
+     * [LocalSource.stage] the drop-box path uses — same name checks, same
+     * ceilings, same one rename — and it is closed by that call on every path.
+     *
+     * [label] reaches the program's log and the audit line only. It is never a
+     * path: [LocalSource.label] makes it one printable line, and nothing is built
+     * from it.
+     */
+    fun stageStream(
+        id: String,
+        version: String,
+        label: String,
+        input: InputStream
+    ): Map<String, Any?> {
+        val spec = registry.get(id) ?: return error("UNKNOWN_APP", id)
+        return stageInput(spec, version, LocalSource.label(label), input)
+    }
+
+    /**
+     * The one staging body both entry points share.
+     *
+     * The archive is unpacked into `releases/<version>.unpacking/` and becomes
+     * `releases/<version>.staging/` with one rename, which is exactly the input
+     * [deploy] consumes. A refusal leaves neither behind: nothing that a deploy
+     * could pick up is ever half-written.
+     *
+     * **One at a time.** Staging takes the same [deployLock] as [deploy], so an
+     * unpack cannot land between a deploy's preflight and its rename — the two
+     * operations both own the `releases/` directory of the same program.
+     */
+    private fun stageInput(
+        spec: AppSpec,
+        version: String,
+        name: String,
+        input: InputStream
+    ): Map<String, Any?> {
+        val id = spec.id
+        val layout = AppLayout(rootDir, id)
+
+        val result = synchronized(deployLock) {
+            try {
+                LocalSource.stage(
+                    layout = layout,
+                    version = version,
+                    entry = spec.entry,
+                    input = input,
+                    freeBytes = { freeSpace(layout) }
+                )
+            } catch (e: IOException) {
+                // `LocalSource.stage` closes the stream on every path it was
+                // given; this catch only exists for a failure raised before the
+                // hand-over completes (a stream already closed by its owner).
+                runCatching { input.close() }
+                LocalSource.Result.Refused(LocalSource.Codes.UNREADABLE)
+            }
+        }
+
+        synchronized(lock) {
+            bufferFor(id).append(
+                when (result) {
+                    is LocalSource.Result.Ok ->
+                        "stage: $version from $name (${result.files} files, ${result.bytes} bytes)"
+                    is LocalSource.Result.Refused -> "stage: ${result.code} ($version from $name)"
+                }
+            )
+        }
+        logSink("apps: $id stage ${version} ${result}")
+
+        return when (result) {
+            is LocalSource.Result.Ok -> linkedMapOf(
+                "ok" to true,
+                "id" to id,
+                "version" to version,
+                "zip" to name,
+                "entry" to spec.entry,
+                "files" to result.files,
+                "bytes" to result.bytes
+            )
+            is LocalSource.Result.Refused -> error(result.code, id).toMutableMap().apply {
+                put("version", version)
+                put("zip", name)
+            }
+        }
+    }
+
+    /**
+     * The bytes the filesystem reports, so the space rule is measured and not
+     * assumed. Falls back to the apps root when a program's own directory does
+     * not exist yet (a first deploy), and to 0 when nothing can be measured —
+     * and 0 means "do not refuse", which is the same reading [ReleaseStore]
+     * uses for a filesystem that will not answer.
+     */
+    private fun freeSpace(layout: AppLayout): Long = runCatching {
+        val target = if (layout.home.isDirectory) layout.home else rootDir
+        target.usableSpace
+    }.getOrDefault(0L)
 
     /**
      * Deploys a candidate that is already staged (T-11, master plan §G.4).

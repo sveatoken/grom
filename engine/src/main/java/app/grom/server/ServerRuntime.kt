@@ -1974,6 +1974,68 @@ class ServerRuntime(
         return result
     }
 
+    /**
+     * T-12: stages a deploy candidate from a ZIP archive in the drop-box.
+     *
+     * The body names the program, the version and the **bare file name** of an
+     * archive inside `files/grom/apps/.incoming/`. It produces
+     * `releases/<version>.staging/` — the input [appDeploy] already consumes —
+     * and touches no running program, no pointer and no port.
+     *
+     * Operator-only: it lives on the loopback plane and has no data-plane route,
+     * for the same reason a deploy does not. The archive is the operator's, and
+     * what it contains becomes code the launcher may run after a deploy.
+     */
+    override fun appStage(body: String): Map<String, Any?> {
+        val parsed = app.grom.server.http.JsonParser.parseObjectOrNull(body)
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val id = parsed["id"] as? String
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val version = parsed["version"] as? String
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val zip = parsed["zip"] as? String
+            ?: return mapOf("ok" to false, "code" to "BAD_REQUEST")
+        val manager = synchronized(lock) { appManager }
+            ?: return mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+        val result = manager.stage(id, version, zip)
+        if (result["ok"] == true) {
+            safeAudit("apps.stage", "$id $version")
+        } else {
+            safeAudit("apps.stage.failed", "$id ${result["code"]}")
+        }
+        return result
+    }
+
+    /**
+     * API 14 (D145): stages a candidate whose archive is already open.
+     *
+     * This is the same staging path as [appStage] — the same manager, the same
+     * ceilings and the same audit words — for an archive that arrived from the
+     * system picker as a `content://` stream and therefore has no name in the
+     * drop-box. Opening the stream is the caller's job ([app.grom.server.service.GromService]),
+     * because only the Android service has a `ContentResolver`; this method only
+     * sees bytes, which keeps it free of a `context` and testable on the JVM.
+     *
+     * Operator-only by the same argument as a stage: what the archive contains
+     * becomes code the launcher may run. [label] is a log word, never a path.
+     */
+    fun appStageStream(
+        id: String,
+        version: String,
+        label: String,
+        input: java.io.InputStream
+    ): Map<String, Any?> {
+        val manager = synchronized(lock) { appManager }
+            ?: return mapOf("ok" to false, "id" to id, "code" to "APPS_NOT_RUNNING")
+        val result = manager.stageStream(id, version, label, input)
+        if (result["ok"] == true) {
+            safeAudit("apps.stage", "$id $version")
+        } else {
+            safeAudit("apps.stage.failed", "$id ${result["code"]}")
+        }
+        return result
+    }
+
     /** T-03: the control-plane rollback, same action as the data-plane route. */
     override fun appRollback(body: String): Map<String, Any?> = synchronized(lock) {
         val manager = appManager ?: return@synchronized mapOf("ok" to false, "code" to "APPS_NOT_RUNNING")

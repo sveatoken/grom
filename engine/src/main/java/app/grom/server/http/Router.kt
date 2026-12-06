@@ -127,6 +127,17 @@ interface GromApi {
         mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
 
     /**
+     * Stages a deploy candidate from a ZIP archive (T-12).
+     *
+     * A source, not a deploy: it produces `releases/<version>.staging/` and
+     * touches no program, no pointer and no port. Operator-only for the same
+     * reason a deploy is — the archive becomes code the launcher may later run,
+     * and no paired-device scope should mean that.
+     */
+    fun appStage(body: String): Map<String, Any?> =
+        mapOf("ok" to false, "code" to "APPS_NOT_AVAILABLE")
+
+    /**
      * The operator-only proxy to one hosted program (T-16).
      *
      * This plane is loopback and bearer-authenticated, so "operator only" is not
@@ -256,6 +267,7 @@ class Router(
         Action.APP_ROLLBACK -> ok(api.appRollback(request.body))
         Action.APP_GATE -> ok(api.appGate(request.body))
         Action.APP_DEPLOY -> ok(api.appDeploy(request.body))
+        Action.APP_STAGE -> ok(api.appStage(request.body))
         Action.AGENT_EXEC -> {
             val response = api.exec(requireOp(request.body), request.body)
             response.copy(
@@ -334,7 +346,8 @@ class Router(
         APP_RELEASE,
         APP_ROLLBACK,
         APP_GATE,
-        APP_DEPLOY
+        APP_DEPLOY,
+        APP_STAGE
     }
 
     private class Route(val action: Action, val methods: Set<String>)
@@ -369,7 +382,8 @@ class Router(
             "/grom/v1/apps/release" to Route(Action.APP_RELEASE, setOf("POST")),
             "/grom/v1/apps/rollback" to Route(Action.APP_ROLLBACK, setOf("POST")),
             "/grom/v1/apps/gate" to Route(Action.APP_GATE, setOf("POST")),
-            "/grom/v1/apps/deploy" to Route(Action.APP_DEPLOY, setOf("POST"))
+            "/grom/v1/apps/deploy" to Route(Action.APP_DEPLOY, setOf("POST")),
+            "/grom/v1/apps/stage" to Route(Action.APP_STAGE, setOf("POST"))
         )
     }
 }

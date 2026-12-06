@@ -19,16 +19,19 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import app.grom.server.core.BindMode
@@ -87,6 +90,7 @@ import app.grom.server.ui.label
 import app.grom.server.ui.lampView
 import app.grom.server.ui.pill
 import app.grom.server.ui.repaintLamp
+import app.grom.server.ui.StagePick
 import app.grom.server.ui.servingRow
 import app.grom.server.ui.shape
 import app.grom.server.ui.text
@@ -5399,6 +5403,11 @@ class GromActivity : Activity() {
                 showAddAppDialog()
             }
         )
+        body.addView(
+            actionRow(getString(R.string.apps_stage), getString(R.string.apps_stage_sub), palette) {
+                pickRelease()
+            }
+        )
     }
 
     private fun renderApps() {
@@ -5617,6 +5626,252 @@ class GromActivity : Activity() {
             }
             .setNegativeButton(R.string.apps_no, null)
             .show()
+    }
+
+    // ------------------------------------------------------- release picker (D145)
+
+    /**
+     * Opens the system picker for one archive (API 14, D145).
+     *
+     * `ACTION_GET_CONTENT` with `CATEGORY_OPENABLE` is what every file manager
+     * answers without a storage permission: the operator choosing a file *is*
+     * the grant, and it is granted to this app's uid, so the service can open
+     * the same document later without one. Nothing is read here — the URI is
+     * handed to the dialog, and only "Stage" opens it.
+     */
+    private fun pickRelease() {
+        if (installedProgramIds().isEmpty()) {
+            toast(getString(R.string.apps_empty))
+            return
+        }
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = StagePick.MIME
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_MIME_TYPES, StagePick.MIME_TYPES)
+        }
+        val opened = runCatching { startActivityForResult(intent, REQUEST_PICK_ZIP) }
+        if (opened.isFailure) toast(getString(R.string.apps_pick_unavailable))
+    }
+
+    /**
+     * The picker's answer. A cancelled pick is silent; a result that is not a
+     * `content://` document is refused here, with the same shape the service
+     * checks, instead of becoming a Binder refusal a moment later.
+     */
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_PICK_ZIP) return
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        if (!StagePick.acceptsUri(uri.toString())) {
+            toast(getString(R.string.apps_pick_invalid))
+            return
+        }
+        showStageDialog(uri)
+    }
+
+    /** The program ids the last measured status published, in the list's order. */
+    private fun installedProgramIds(): List<String> =
+        ((status?.get("apps") as? Map<*, *>)?.get("apps") as? List<*>)
+            ?.mapNotNull { it as? Map<*, *> }
+            ?.mapNotNull { it["id"] as? String }
+            ?: emptyList()
+
+    /**
+     * The provider's own display name, or null.
+     *
+     * It is a *name*, never a path: the archive is already open-able by URI, and
+     * this value only titles the dialog and labels the log line.
+     */
+    private fun pickedDisplayName(uri: Uri): String? = runCatching {
+        contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index < 0 || !cursor.moveToFirst()) null else cursor.getString(index)
+            }
+    }.getOrNull()
+
+    /**
+     * Names the program and the version, then stages the picked archive.
+     *
+     * The version field starts from the archive's own name when that name ends
+     * in a version (a suggestion only), and a rejected version keeps the dialog
+     * open with what was typed — the same rule the app-key dialog follows.
+     */
+    private fun showStageDialog(uri: Uri) {
+        val ids = installedProgramIds()
+        if (ids.isEmpty()) {
+            toast(getString(R.string.apps_empty))
+            return
+        }
+        val fileName = pickedDisplayName(uri)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        body.addView(
+            text(
+                getString(R.string.apps_stage_file, StagePick.displayName(fileName)),
+                12f,
+                palette.muted
+            )
+        )
+        body.addView(gap(8))
+        val program = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@GromActivity,
+                android.R.layout.simple_spinner_item,
+                ids
+            ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        }
+        body.addView(program)
+        body.addView(gap(8))
+        val versionInput = EditText(this).apply {
+            hint = getString(R.string.apps_stage_version_hint)
+            setText(StagePick.defaultVersion(fileName))
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        body.addView(versionInput)
+        body.addView(gap(8))
+        body.addView(text(getString(R.string.apps_stage_note), 11f, palette.muted))
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.apps_stage_title)
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton(R.string.apps_stage_do, null)
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val version = StagePick.version(versionInput.text.toString())
+                if (version == null) {
+                    toast(getString(R.string.apps_stage_bad_version))
+                    return@setOnClickListener
+                }
+                val id = (program.selectedItem as? String) ?: ids.first()
+                dialog.dismiss()
+                stagePicked(id, version, uri, fileName)
+            }
+        }
+        dialog.show()
+    }
+
+    /**
+     * Stages and then offers the deploy.
+     *
+     * Staging only produces `releases/<version>.staging/`; nothing runs until a
+     * deploy measures it. The two stay two actions because a candidate the
+     * operator never deployed is a tree they may want to inspect — but the
+     * follow-up question is asked here, so the flow finishes on the phone.
+     */
+    private fun stagePicked(id: String, version: String, uri: Uri, fileName: String?) {
+        val server = client.server
+        if (server == null) {
+            toast(getString(R.string.toast_not_bound, getString(R.string.apps_stage_do)))
+            return
+        }
+        toast(getString(R.string.apps_stage_running, version))
+        val body = StagePick.stageBody(id, version, uri.toString(), fileName)
+        Thread {
+            val result = runCatching { server.appsStageJson(body) }
+            runOnUiThread {
+                result.fold(
+                    onSuccess = { doc ->
+                        val map = JsonParser.parseObjectOrNull(doc)
+                        if (map?.get("ok") == false) {
+                            toast(
+                                getString(
+                                    R.string.apps_refused,
+                                    getString(R.string.apps_stage_do),
+                                    (map["code"] as? String) ?: "?"
+                                )
+                            )
+                        } else {
+                            val files = (map?.get("files") as? Number)?.toInt() ?: 0
+                            val bytes = (map?.get("bytes") as? Number)?.toLong() ?: 0L
+                            toast(
+                                resources.getQuantityString(
+                                    R.plurals.apps_stage_ok,
+                                    files,
+                                    version,
+                                    files,
+                                    maxOf(1L, bytes / 1024)
+                                )
+                            )
+                            askDeploy(id, version)
+                        }
+                        refreshNow()
+                    },
+                    onFailure = { failure ->
+                        toast(
+                            getString(
+                                R.string.toast_error,
+                                getString(R.string.apps_stage_do),
+                                failure.message ?: failure.javaClass.simpleName
+                            )
+                        )
+                        refreshNow()
+                    }
+                )
+            }
+        }.start()
+    }
+
+    private fun askDeploy(id: String, version: String) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.apps_deploy_title)
+            .setMessage(getString(R.string.apps_deploy_ask, version, id))
+            .setPositiveButton(R.string.apps_deploy_do) { _, _ -> deployStaged(id, version) }
+            .setNegativeButton(R.string.apps_later, null)
+            .show()
+    }
+
+    /**
+     * Runs the deploy transaction, then says whether the candidate proved itself.
+     *
+     * A deploy can spend two health-gate windows, so it gets its own thread and
+     * its own message; the refresh shows the measured state, not a guess.
+     */
+    private fun deployStaged(id: String, version: String) {
+        val server = client.server
+        if (server == null) {
+            toast(getString(R.string.toast_not_bound, getString(R.string.apps_deploy_do)))
+            return
+        }
+        val body = StagePick.deployBody(id, version)
+        Thread {
+            val result = runCatching { server.appsDeployJson(body) }
+            runOnUiThread {
+                result.fold(
+                    onSuccess = { doc ->
+                        val map = JsonParser.parseObjectOrNull(doc)
+                        if (map?.get("ok") == true) {
+                            toast(getString(R.string.apps_deploy_ok, version))
+                        } else {
+                            toast(
+                                getString(
+                                    R.string.apps_refused,
+                                    getString(R.string.apps_deploy_do),
+                                    (map?.get("code") as? String) ?: "?"
+                                )
+                            )
+                        }
+                        refreshNow()
+                    },
+                    onFailure = { failure ->
+                        toast(
+                            getString(
+                                R.string.toast_error,
+                                getString(R.string.apps_deploy_do),
+                                failure.message ?: failure.javaClass.simpleName
+                            )
+                        )
+                        refreshNow()
+                    }
+                )
+            }
+        }.start()
     }
 
     /**
@@ -5989,6 +6244,9 @@ class GromActivity : Activity() {
 
         /** The server network's Bluetooth/Wi-Fi-Direct runtime permissions (D104). */
         private const val REQUEST_MESH_PERMISSIONS = 47002
+
+        /** The system picker behind "Deliver a release" (API 14, D145). */
+        private const val REQUEST_PICK_ZIP = 47003
 
         /** The SSH port an ordinary VPS target is edited with; the default, not a rule. */
         private const val DEFAULT_SSH_PORT = 22

@@ -22,7 +22,7 @@ package app.grom.sdk.ipc;
  */
 interface IGromServer {
 
-    /** API version; this revision implements API 13 (hosted programs). */
+    /** API version; this revision implements API 14 (hosted programs + the release picker). */
     int apiVersion();
 
     /** Same JSON document as GET /grom/v1/health. */
@@ -315,4 +315,28 @@ interface IGromServer {
 
     /** `{id, name, replace?}`: restores one archive over the program's state (D129). */
     String appsRestoreJson(String json);
+
+    // ---------------------------------------------------- API 14 (D144-D145)
+
+    /**
+     * Stages a deploy candidate from an archive the operator picked:
+     * `{id, version, uri, name?}`, where `uri` is a `content://` document from
+     * the system picker. The archive is unpacked by the same checked source the
+     * drop-box uses and becomes `releases/<version>.staging/` — the input a
+     * deploy reads — in one rename. A refusal is an ApiException with the stable
+     * code (`STAGE_NOT_A_ZIP`, `STAGE_UNSAFE_ENTRY`, ...) and nothing is left
+     * behind. `name` is a log word, never a path.
+     */
+    String appsStageJson(String json);
+
+    /**
+     * Deploys one staged version: `{id, version}`, with optional `required`,
+     * `graceMs` and `intervalMs` for the two health gates. It is the same
+     * transaction the loopback route runs, so the phone can finish the flow the
+     * picker started without a shell.
+     */
+    String appsDeployJson(String json);
+
+    /** `{id}`: the stored releases of one program, staged candidates included. */
+    String appsReleasesJson(String json);
 }

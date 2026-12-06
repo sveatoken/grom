@@ -6,9 +6,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import app.grom.server.apps.source.LocalSource
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * The deploy transaction as the manager runs it (T-11).
@@ -215,6 +219,43 @@ class AppDeployManagerTest {
             assertEquals("1.2.0", second["current"])
             assertEquals("1.1.0", second["previous"])
             assertEquals("two", live(root))
+        } finally {
+            manager.shutdown()
+        }
+    }
+
+    @Test
+    fun `a candidate that arrived as a zip is deployed`() {
+        assumeTrue("needs /bin/sh and a JVM to spawn", File("/bin/sh").canExecute())
+        val root = root()
+        val manager = manager(root, spec(), runtimeScript(root))
+        try {
+            // T-12: the archive is the only new input; everything after the
+            // staging tree is the transaction that was already there.
+            val dropBox = File(root, LocalSource.INCOMING)
+            assertTrue(dropBox.isDirectory || dropBox.mkdirs())
+            val archive = ByteArrayOutputStream()
+            ZipOutputStream(archive).use { out ->
+                for ((name, content) in listOf(
+                    "wallet/server.js" to "// from a zip",
+                    "wallet/version.txt" to "zip"
+                )) {
+                    out.putNextEntry(ZipEntry(name))
+                    out.write(content.toByteArray())
+                    out.closeEntry()
+                }
+            }
+            File(dropBox, "wallet.zip").writeBytes(archive.toByteArray())
+
+            val staged = manager.stage("wallet-api", "1.3.0", "wallet.zip")
+            assertEquals("stage should succeed: $staged", true, staged["ok"])
+
+            val result = manager.deploy("wallet-api", "1.3.0", graceMs = 10_000, intervalMs = 200)
+
+            assertEquals("deploy of a zip-sourced candidate: $result", true, result["ok"])
+            assertEquals("1.3.0", result["current"])
+            assertEquals("the code that is live came from the archive", "zip", live(root))
+            assertEquals("// from a zip", live(root, "server.js"))
         } finally {
             manager.shutdown()
         }

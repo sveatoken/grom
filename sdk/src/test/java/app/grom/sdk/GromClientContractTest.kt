@@ -9,14 +9,14 @@ import org.junit.Test
  * The constants an outside client compiles against (S4-R012, S4-R020).
  *
  * The API version is bumped whenever a method is added, so a client built for
- * API 11 knows to check before calling an API 12 method (the SSH credential
- * check, D106).
+ * an older surface knows to check before calling a newer method — the release
+ * picker (API 14, D145) is the current top.
  */
 class GromClientContractTest {
 
     @Test
-    fun `api version is 12`() {
-        assertEquals(13, GromClient.API_VERSION)
+    fun `api version is 14`() {
+        assertEquals(14, GromClient.API_VERSION)
     }
 
     @Test

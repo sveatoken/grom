@@ -300,6 +300,16 @@ class AppsRoutesTest {
             lastGateBody = body
             return mapOf("ok" to true, "id" to "wallet-api", "code" to "GATE_PASSED")
         }
+        var lastDeployBody: String? = null
+        override fun appDeploy(body: String): Map<String, Any?> {
+            lastDeployBody = body
+            return mapOf("ok" to true, "id" to "wallet-api", "deployed" to true)
+        }
+        var lastStageBody: String? = null
+        override fun appStage(body: String): Map<String, Any?> {
+            lastStageBody = body
+            return mapOf("ok" to true, "id" to "wallet-api", "version" to "1.1.0")
+        }
     }
 
     private fun request(
@@ -440,6 +450,46 @@ class AppsRoutesTest {
         assertTrue(api.lastGateBody!!.contains("wallet-api"))
         // The gate is an action, never a GET.
         assertEquals(405, router.handle(request("GET", "/grom/v1/apps/gate")).status)
+    }
+
+    @Test
+    fun `a deploy is an operator action, never a GET`() {
+        val api = Api()
+        val router = Router(api)
+        assertEquals(
+            401,
+            router.handle(
+                request("POST", "/grom/v1/apps/deploy", token = null, body = "{\"id\":\"wallet-api\",\"version\":\"1.1.0\"}")
+            ).status
+        )
+        val response = router.handle(
+            request("POST", "/grom/v1/apps/deploy", body = "{\"id\":\"wallet-api\",\"version\":\"1.1.0\"}")
+        )
+        assertEquals(200, response.status)
+        assertTrue(api.lastDeployBody!!.contains("1.1.0"))
+        assertEquals(405, router.handle(request("GET", "/grom/v1/apps/deploy")).status)
+    }
+
+    @Test
+    fun `a stage carries the archive name and is never a GET`() {
+        val api = Api()
+        val router = Router(api)
+        assertEquals(
+            401,
+            router.handle(
+                request("POST", "/grom/v1/apps/stage", token = null, body = "{\"id\":\"wallet-api\"}")
+            ).status
+        )
+        val response = router.handle(
+            request(
+                "POST",
+                "/grom/v1/apps/stage",
+                body = "{\"id\":\"wallet-api\",\"version\":\"1.1.0\",\"zip\":\"wallet.zip\"}"
+            )
+        )
+        assertEquals(200, response.status)
+        assertTrue(api.lastStageBody!!.contains("wallet.zip"))
+        assertEquals(405, router.handle(request("GET", "/grom/v1/apps/stage")).status)
     }
 
     @Test

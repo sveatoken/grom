@@ -297,6 +297,28 @@
     <string name="apps_uninstall_confirm_body">Its directory, its data and its logs are deleted. Back up first if you want to keep the data.</string>
     <string name="apps_refused">%1$s: refused (%2$s)</string>
 
+    <!-- Delivering a release from a file the operator picked (API 14, D145). -->
+    <string name="apps_stage">Deliver a release</string>
+    <string name="apps_stage_sub">Stage a ZIP</string>
+    <string name="apps_stage_title">Deliver a release</string>
+    <string name="apps_stage_file">File: %1$s</string>
+    <string name="apps_stage_version_hint">Version, for example 1.2.3</string>
+    <string name="apps_stage_note">The archive becomes a staging tree. Nothing runs until it is deployed, and the deploy measures it before it replaces the current version.</string>
+    <string name="apps_stage_do">Stage</string>
+    <string name="apps_stage_bad_version">That is not a version. Use three numbers, such as 1.2.3.</string>
+    <string name="apps_stage_running">Staging %1$s\u2026</string>
+    <plurals name="apps_stage_ok">
+        <item quantity="one">Staged %1$s \u00b7 %2$d file \u00b7 %3$d KB</item>
+        <item quantity="other">Staged %1$s \u00b7 %2$d files \u00b7 %3$d KB</item>
+    </plurals>
+    <string name="apps_deploy_title">Deploy this release?</string>
+    <string name="apps_deploy_ask">%1$s is staged for %2$s. The deploy starts a candidate, measures it twice and only then replaces the version that is running.</string>
+    <string name="apps_deploy_do">Deploy</string>
+    <string name="apps_deploy_ok">Deployed %1$s</string>
+    <string name="apps_later">Later</string>
+    <string name="apps_pick_unavailable">No file manager answered the picker.</string>
+    <string name="apps_pick_invalid">That file is not a document this app can read.</string>
+
     <!-- Dashboard and collapsible sections (D56). -->
     <string name="ui_serving">Now serving</string>
     <string name="serve_control">Control plane</string>

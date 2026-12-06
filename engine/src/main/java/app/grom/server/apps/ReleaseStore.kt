@@ -63,6 +63,16 @@ object ReleaseStore {
     /** The name a release has while it is still being copied. */
     const val STAGING_SUFFIX: String = ".staging"
 
+    /**
+     * The name a release has while a source (T-12) is unpacking it.
+     *
+     * Deliberately not [STAGING_SUFFIX]: a staging tree is a candidate a deploy
+     * may start, and a half-unpacked archive is not one. An extraction lands
+     * here and becomes a staging tree with a single `renameTo`, so a crash in
+     * the middle of an archive never leaves something a deploy would run.
+     */
+    const val UNPACK_SUFFIX: String = ".unpacking"
+
     /** The name `app/` is parked under for the length of one swap. */
     const val SWAP_SUFFIX: String = ".swap"
 
@@ -180,6 +190,10 @@ object ReleaseStore {
 
     fun stagingDir(layout: AppLayout, version: String): File =
         File(releasesRoot(layout), version + STAGING_SUFFIX)
+
+    /** Where a source unpacks an archive before it becomes [stagingDir]. */
+    fun unpackingDir(layout: AppLayout, version: String): File =
+        File(releasesRoot(layout), version + UNPACK_SUFFIX)
 
     fun metaFile(layout: AppLayout, version: String): File =
         File(releasesRoot(layout), version + META_SUFFIX)
@@ -725,18 +739,20 @@ object ReleaseStore {
     }
 
     /**
-     * Deletes staging directories left behind by a deploy that never finished.
+     * Deletes tree directories left behind by a deploy or an unpack that never
+     * finished ([STAGING_SUFFIX], [UNPACK_SUFFIX]).
      *
-     * A staging directory younger than [STAGING_MAX_AGE_MS] may belong to a
-     * live deploy, so it is left alone; an older one cannot, because every
-     * deploy either finishes or is abandoned in one operation.
+     * One younger than [STAGING_MAX_AGE_MS] may belong to a live deploy or a
+     * stage in progress, so it is left alone; an older one cannot, because both
+     * either finish or are abandoned in one operation.
      */
     private fun sweepStaging(layout: AppLayout, nowMs: Long = System.currentTimeMillis()): Long {
         val root = releasesRoot(layout)
         val children = root.listFiles() ?: return 0L
         var reclaimed = 0L
         for (child in children) {
-            if (!child.isDirectory || !child.name.endsWith(STAGING_SUFFIX)) continue
+            if (!child.isDirectory) continue
+            if (!child.name.endsWith(STAGING_SUFFIX) && !child.name.endsWith(UNPACK_SUFFIX)) continue
             if (nowMs - child.lastModified() < STAGING_MAX_AGE_MS) continue
             val bytes = scan(child).bytes
             if (child.deleteRecursively()) reclaimed += bytes

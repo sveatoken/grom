@@ -193,8 +193,10 @@ class GromClient(
          * the AI gateway (D94-D96); API 11 adds the server network (D99-D101);
          * API 12 adds the SSH credential check and the operator's current
          * server (D105-D107); API 13 adds hosted programs, their logs, and their
-         * backup/restore (D126-D129).
+         * backup/restore (D126-D129); API 14 adds the release picker: staging an
+         * archive the operator chose, deploying a staged version, and reading a
+         * program's releases (D144-D145).
          */
-        const val API_VERSION: Int = 13
+        const val API_VERSION: Int = 14
     }
 }
