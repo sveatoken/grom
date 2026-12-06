@@ -77,7 +77,7 @@ signature get all of them in F1. The interface also declares
 ### S4-R012
 `apiVersion()` returns `1` for F1. Clients MUST check it before assuming a
 method exists. API 2 returns `2` (S4-R028). Each later API section states the
-value it adds; the current contract is API 12, so the value is `12` (§17).
+value it adds; the current contract is API 14, so the value is `14` (§17a–§17b).
 
 ### S4-R013
 `auditTail(int)` clamps `maxEntries` to 1…200, matching S2-R018.
@@ -131,7 +131,7 @@ matching signature is sufficient.
 ### S4-R021
 `testapps/samecert` is signed with the Grom test key. On a device where Grom is
 installed, it MUST bind and its listener MUST fire `onConnected(apiVersion)` with
-the contract version the server implements (`12` in API 12, §17).
+the contract version the server implements (`14` in API 14, §17c).
 
 ### S4-R022
 `testapps/foreigncert` is signed with a different key. `bindService` MUST return
@@ -505,6 +505,55 @@ anything.
 
 `sshVerify` MUST NOT leave a session open or register a tunnel; its only
 permitted write is the host-key pin the operator confirmed.
+
+## 17a. API 13 — hosted programs on the Binder (D126–D129)
+
+API version **13** puts the hosted-program surface on the Binder, so an embedded
+host or a same-signature app can administer programs without a loopback token.
+Every method applies `requireSameSigner()`.
+
+| Method | Meaning |
+|---|---|
+| `appsStatusJson()` | count, runtime presence, port range, wake-lock state, and one entry per program with state, port, pid, restarts, health and unreadable secrets |
+| `appsActionJson(json)` | `{id, action}` with the action exactly `start|stop|restart|reset|uninstall` |
+| `appsInstallJson(json)` | a definition in the registry's own document shape (D126, D128) |
+| `appsLogsJson(json)` | `{id, limit?}`: the tail of the program's own log, already redacted |
+| `appsBackupJson(json)` | `{id, includeCode?}`: a new archive (D129) |
+| `appsBackupsJson(json)` | `{id}`: the archives that exist for one program |
+| `appsRestoreJson(json)` | `{id, name, replace?}`: restores one archive |
+
+### S4-R061 — the program list crosses the Binder, and no environment value does
+`appsStatusJson` MUST be a projection of the same document the loopback route
+returns, MUST NOT contain an environment value or a secret, and MUST report a
+secret it cannot read rather than an empty one. Every action MUST be one exact
+word, and an unknown program MUST answer `UNKNOWN_APP` rather than an empty
+success.
+
+## 17b. API 14 — the release picker (D144–D145)
+
+API version **14** adds the three methods the phone needs to deliver a release
+without a shell. All three apply `requireSameSigner()`.
+
+| Method | Meaning |
+|---|---|
+| `appsStageJson(json)` | `{id, version, uri, name?}`: unpacks the archive a `content://` picker result points at into `releases/<version>.staging/` |
+| `appsDeployJson(json)` | `{id, version}` plus optional gate bounds: the deploy transaction for a staged candidate |
+| `appsReleasesJson(json)` | `{id}`: the stored releases of one program, staged candidates included |
+
+### S4-R062 — an archive is staged from a document, never from a path
+`appsStageJson` MUST accept only a `content://` URI and MUST open it in the
+Android service; a `file://` URI, a bare path or a provider that refuses the read
+MUST answer `STAGE_PICK_INVALID`. The archive MUST be unpacked by the same
+checked source the drop-box path uses (S5-R075), so the two ways in have
+identical ceilings, name checks and one-rename semantics.
+
+The caller's stream MUST be closed on every path, including a refusal decided
+before a byte is read. `name` MUST be a log label only: it MUST NOT become a
+path, and a label carrying a control character MUST NOT be able to start a new
+log line.
+
+`appsDeployJson` MUST run the same transaction the loopback route runs, MUST be
+operator-only for the same reason, and MUST NOT be reachable on the data plane.
 
 ## 18. The embed layer a host calls (D88–D90)
 

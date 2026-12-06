@@ -248,20 +248,27 @@ taken one is **named**, never silently replaced.
 | `POST` | `/grom/v1/apps/rollback` | `{"id": …}` — swaps `current` and `previous` (T-03) |
 | `POST` | `/grom/v1/apps/gate` | `{"id": …}` — runs the deploy health gate on a running program (T-04) |
 | `POST` | `/grom/v1/apps/deploy` | `{"id": …, "version": "1.2.3"}` — the deploy transaction for a staged candidate (T-11) |
+| `POST` | `/grom/v1/apps/stage` | `{"id": …, "version": "1.2.3", "zip": "wallet.zip"}` — unpacks a ZIP from the drop-box into a staging tree (T-12, D144) |
 
-All twelve sit behind the existing bearer authentication; nothing unauthenticated
-was added. They live on the **control plane** (loopback only), like every other
-`/grom/v1/*` route — a hosted program is administered from the phone, never from
-the network.
+All thirteen sit behind the existing bearer authentication; nothing
+unauthenticated was added. They live on the **control plane** (loopback only),
+like every other `/grom/v1/*` route — a hosted program is administered from the
+phone, never from the network.
 
 Seven of these actions are on the Binder surface as API 13 (`appsStatusJson`,
 `appsActionJson`, `appsInstallJson`, `appsLogsJson`, `appsBackupJson`,
-`appsBackupsJson`, `appsRestoreJson`), every one of them through
-`requireSameSigner()`. The five release/deploy routes (`releases`, `release`,
-`rollback`, `gate`, `deploy`) have **no** Binder method and no menu button; a
-Binder method for them would be API 14, and it does not exist. `Meni → Hosted
-apps` is a view of the Binder surface: the lamps come from the published
-document, and an action is one exact word.
+`appsBackupsJson`, `appsRestoreJson`), and API 14 adds the release picker
+(`appsStageJson`, `appsDeployJson`, `appsReleasesJson`), every one of them through
+`requireSameSigner()`. The remaining routes (`release`, `rollback`, `gate`) have
+**no** Binder method and no menu button, and stay on the loopback plane.
+`Meni → Hosted apps` is a view of the Binder surface: the lamps come from the
+published document, and an action is one exact word.
+
+The release picker is the one path a phone can take end to end: *Hosted apps →
+Deliver a release* opens the system picker, names the program and the version,
+stages the archive through `appsStageJson` (a `content://` document, unpacked by
+`LocalSource` exactly as the drop-box path is), and then offers the deploy that
+the loopback route would have run.
 
 The section itself decides nothing. `AppsModel` maps `(state, health)` to a lamp
 and refuses to make "the port is open" look like "it works": a running program
@@ -374,13 +381,15 @@ measurement.
 gate is an action on the loopback plane only, because it holds the program's
 health endpoint open for up to the grace window.
 
-There is no Binder method for the gate: API 13 is unchanged, and a UI action
-would need API 14.
+There is no Binder method for the gate: the Binder API stops at 14 (the release
+picker), and a gate action would need API 15.
 
 **Built on top of it (T-11):** the staged cutover that starts a *candidate* on a
-temporary port, gates it, swaps it in and rolls back on failure — see §5.4c. What
-does not exist is a source that produces a candidate (T-12/T-13): a deploy reads
-`releases/<version>.staging/`, and today only an operator or a test puts it there.
+temporary port, gates it, swaps it in and rolls back on failure — see §5.4c. The
+tree a deploy reads now has a producer for the ZIP case (§5.4d): a deploy no longer
+depends on an operator writing `releases/<version>.staging/` by hand. What still
+does not exist is the other half of T-12 (a directory source), T-13 (an HTTPS
+archive) and the picker/UI that hands an archive over (API 14).
 
 ### 5.4c The deploy transaction (D136, T-11)
 
@@ -441,6 +450,69 @@ preflight; the gate's own `GATE_TIMEOUT`/`GATE_UNSTABLE`/`GATE_FAILED`;
 `RELEASE_POINTER_FAILED`/`RELEASE_METADATA_FAILED` from publication.
 `restoreCode` is attached when the rollback's own restore or restart failed —
 the answer never folds that into a success.
+
+### 5.4d The candidate source (D144, T-12 half)
+
+A deploy needs `releases/<version>.staging/`. This is what produces it.
+
+| where | what |
+|---|---|
+| the drop-box | `files/grom/apps/.incoming/<name>.zip` — a bare file name, nothing else |
+| the source | `apps/source/LocalSource.kt` — checks every entry name, unpacks into `releases/<version>.unpacking/`, and turns it into `.staging/` with **one** `renameTo` |
+| the manager | `AndroidAppManager.stage(id, version, name)` — shares `deployLock` with `deploy()`, so an unpack cannot land mid-deploy |
+| the route | `POST /grom/v1/apps/stage` with `{"id","version","zip"}`, loopback only, audited `apps.stage` / `apps.stage.failed` |
+
+**What is refused, and with which code:**
+
+| input | code |
+|---|---|
+| an entry name that is absolute, or has `..`, `.`, an empty segment, a colon or a NUL | `STAGE_UNSAFE_ENTRY` |
+| the drop-box name is not a bare name | `STAGE_UNSAFE_NAME` |
+| the named archive is not in the drop-box | `STAGE_ARCHIVE_MISSING` |
+| the stream is not an archive / is a valid empty archive | `STAGE_NOT_A_ZIP` / `STAGE_EMPTY_ARCHIVE` |
+| more than 20 000 files, or more than 512 MB written | `STAGE_TOO_LARGE` |
+| less than the 256 MB margin left on disk | `STAGE_INSUFFICIENT_SPACE` |
+| the program's entry point is not in the archive | `APP_ENTRY_MISSING` |
+| the version grammar, or a version that already exists | `BAD_RELEASE_VERSION` / `RELEASE_EXISTS` |
+
+**Two properties that matter more than the codes.** First, the size ceiling counts
+bytes **written**, so an archive whose headers lie hits the same wall as an honest
+one. Second, nothing becomes a *candidate* until the whole archive has been read
+and the entry point found: extraction happens in `<version>.unpacking`, which is
+not a version and not a staging tree, so a refusal or a crash cannot leave
+something a deploy would start. `retain` reclaims a stale `.unpacking` directory
+with the stale staging trees it already swept.
+
+**What it does not do.** No directory source, no HTTPS archive (T-13), no
+signature check of the archive, and no dependency installation (there is no `npm`
+on the device — §2). The picker that hands the archive over is §5.4e.
+
+### 5.4e The picker: a document, not a path (D145, API 14)
+
+The drop-box in §5.4d needs a shell to fill it. On a phone the operator has the
+system picker instead, and API 14 is the three methods that carry it.
+
+| where | what |
+|---|---|
+| the picker | *Hosted apps → Deliver a release* runs `ACTION_GET_CONTENT` with `CATEGORY_OPENABLE`; the operator's choice is the read grant |
+| the dialog | names the program and the version; the version is suggested from the file name only when the suggested value already is a version |
+| the model | `ui/StagePick.kt` — the store's own grammar, `content://` only, the one-line label, the request bodies |
+| the service | `appsStageJson` opens the document with `ContentResolver` and hands the stream to the manager |
+| the manager | `AndroidAppManager.stageStream()` — the same `stageInput` the drop-box path uses |
+| the deploy | `appsDeployJson` runs the transaction from §5.4, so the phone finishes the flow |
+
+**One code exists only here:** a picker result that is not a `content://`
+document, or a provider that refuses the read, is `STAGE_PICK_INVALID`. Every
+other refusal is the one in the table above, because the bytes go through the
+same source.
+
+**The name is a log word.** It reaches the program's log and the audit line, and
+`LocalSource.label` makes it one printable line of at most 64 characters. It is
+never used to build a `File`, so it cannot point anywhere.
+
+**The stream is closed on every path.** `LocalSource.stage` closes the caller's
+stream in a `finally` that covers the refusals decided before a byte is read. A
+refused pick therefore does not leak a descriptor.
 
 ## 5.5 Backup, restore, and the wake lock
 

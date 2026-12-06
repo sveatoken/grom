@@ -3665,3 +3665,165 @@ permissions the operator ticked, only from the grantable set, and no secret fiel
 in the model) and #162 (the single-key path calls `revoke` and does not clear the
 list; no export or status carries `bearerKeys`). Both checks were shown to fail on
 a regression and to pass again after the file was restored byte-identically.
+
+## D144 — A candidate arrives as a ZIP, and becomes a staging tree in one rename
+
+**Status:** implemented and measured on the JVM; released as `v0.40.0`, and
+**not measured on a device**.
+
+**The problem.** T-11 landed a deploy transaction that reads
+`releases/<version>.staging/` and refuses everything else with
+`DEPLOY_STAGING_MISSING`. Nothing in the tree produced that directory. The
+transaction was reachable only by a test that wrote the tree by hand, or by an
+operator with a shell, so `POST /grom/v1/apps/deploy` had no input it could
+accept in normal use. T-12 is that input.
+
+**The decision.** One new engine object, one manager method and one operator
+route; the transaction itself is untouched.
+
+1. **A ZIP, not a directory.** A single archive is one system-picker result
+   (`ACTION_GET_CONTENT` hands back one stream), one integrity unit and one file
+   to delete. A directory source needs a recursive SAF walk and
+   `androidx.documentfile`, which would be the first runtime dependency Grom
+   ships that is not already in the APK. `java.util.zip` is in the JDK and on
+   Android, so this adds **no dependency**: engine dependencies are unchanged.
+   A directory source (the other half of T-12) remains a separate decision.
+2. **The operator's name is a bare file name.** The archive is read from
+   `files/grom/apps/.incoming/<name>`, and the name is checked by
+   `LocalSource.safeName` before a `File` is built: no separator, no `..`, no
+   leading dot, no colon, no NUL. The drop-box is the **only** directory a stage
+   reads from, so a caller cannot ask the server to unpack a file it happens to
+   be able to open. `.incoming` is dotted because `AppSpec.ID_PATTERN` requires
+   a leading letter, so no program can be named `incoming` and own the box.
+3. **Every segment is checked before a path is built.** An entry that is
+   absolute, contains `..` or `.`, an empty segment, a NUL or a colon is
+   `STAGE_UNSAFE_ENTRY`. Names are refused rather than normalised: a name that
+   needs rewriting is not a name this class understands.
+4. **The ceiling is on bytes written, never on a header's claim.** A
+   `ZipEntry` size is attacker-controlled; `files > maxFiles` or
+   `bytes > maxBytes` is checked while copying, so a archive that lies about its
+   size hits the same wall as one that tells the truth. The caps are the store's
+   own (`ReleaseStore.MAX_FILES`/`MAX_BYTES`), so a source cannot produce
+   something the store would refuse later, and the disk margin is the store's too.
+5. **No symlink can be created.** `java.util.zip` does not expose the unix mode
+   bits, so this writer only ever creates regular files and directories: a link
+   entry becomes a small file holding the link's target, which `ReleaseStore.scan`
+   accepts as content and which points nowhere.
+6. **The tree becomes a candidate in one step.** Extraction lands in
+   `releases/<version>.unpacking/`, and a single `renameTo` turns it into
+   `.staging/` only after the whole archive was read and the entry point was
+   found. Any refusal deletes the unpacking directory, and `retain` reclaims a
+   stale one, so a crash or a refusal can never leave a half tree that a deploy
+   would start. `LocalSource` and `deploy` share the manager's `deployLock`, so
+   an unpack cannot land between a deploy's preflight and its rename.
+
+**One convenience, stated exactly.** A folder is usually zipped with its own
+name (`zip -r wallet.zip wallet/`). A single top-level directory is unwrapped
+only when the entry point is **missing at the root** and **present as a file
+inside it**; nothing else is moved. A tree that is already correct is untouched,
+and a wrong guess is answered by the entry check (`APP_ENTRY_MISSING`, the code
+a deploy already uses) rather than by a heuristic that relocates code.
+
+**Why staging is refused for a version that already exists.** The archive would
+be unpacked, and the deploy would then answer `RELEASE_EXISTS` only after two
+health gates had run against a candidate that could never be published. The
+refusal is now before the first byte.
+
+**What this deliberately does not do.** No directory source, no HTTPS archive
+(T-13), no dependency installation (there is no `npm` on the device — APPS.md
+§2), no signature or hash verification of the archive, no automatic `stage` +
+`deploy` in one call (they stay two operator actions so the staging tree can be
+inspected), and **no UI and no Binder method** — that is API 14 and the
+Hosted-apps screen, which this phase does not touch.
+
+**Proven here.** `LocalSourceTest` **21** cases (happy path, wrapper strip and
+its exact rule, traversal, absolute and backslash names, non-archive, empty
+archive, file and byte ceilings, disk margin, unmeasurable filesystem, bad
+version, existing version, interrupted unpack, "a refusal leaves nothing", and
+directories-only archive, the drop-box name grammar); `AppStageManagerTest` **5** cases (unknown program,
+a name that is a path, a missing archive, a successful stage, a refused archive
+leaving no staging tree); `AppDeployManagerTest` **+1** — a candidate that
+arrived as a ZIP and was then deployed, with the live `app/` holding the
+archive's files; `AppsRoutesTest` **+2** — `/apps/stage` is an operator POST and
+never a GET, and `/apps/deploy` (which had **no** route test before this phase)
+is the same. Policy #163–#165.
+
+**Found on the way.** `POST /grom/v1/apps/deploy` had a route entry but **no
+test** that the route existed, that it required the token, or that it was
+POST-only; the only coverage was that the manager method worked. It is now
+covered by the same test as `stage`.
+
+## D145 — The picker hands over a document, and the phone can finish the deploy
+
+**Status:** implemented and measured on the JVM; **not measured on a device**.
+
+**The problem.** D144 made a ZIP into a staging tree, but the only ways in were a
+shell (drop the file into `files/grom/apps/.incoming/`) and the loopback route
+(which still needs a shell to place the file). On a phone the operator has
+neither. The deploy transaction, its route and its Binder-free state were all
+finished; the last metre was a file chooser.
+
+**The decision.** Three Binder methods (API 14), one app model and one screen
+flow. No new route, no new dependency, no change to the transaction.
+
+1. **The archive arrives as a stream, not a path.** `ACTION_GET_CONTENT` hands
+   back one `content://` URI and a read grant for this app's uid. The service —
+   the only layer with a `ContentResolver` — opens the stream and hands it to
+   `LocalSource.stage`, the same object the drop-box path uses. So the picker
+   path inherits every check D144 established (per-segment names, ceilings on
+   bytes **written**, the disk margin, one rename) instead of re-implementing
+   them. The manager's new entry point (`stageStream`) differs from `stage`
+   in exactly one respect: where the bytes come from.
+2. **Only a document is accepted.** `Uri.parse(raw).scheme == "content"` is the
+   whole test; a `file://` URI, a bare path or a provider that refuses the read
+   answers `STAGE_PICK_INVALID`. The picker never produces those, so a caller
+   that does is not one.
+3. **The name is a log word.** `LocalSource.label` makes it one printable line
+   of at most 64 characters. It is never used to build a `File`, so a name that
+   looks like a path is not a security event — only a cosmetic one — and it
+   cannot start a new log line with a control character.
+4. **The stream is closed on every path, and that was a bug.** `LocalSource.stage`
+   used to close the caller's stream only inside the `extract` call. Every
+   refusal decided before a byte was read (`BAD_RELEASE_VERSION`,
+   `RELEASE_EXISTS`, `INSUFFICIENT_SPACE`, `STAGE_DIRECTORY_FAILED`) returned
+   while the stream stayed open: one leaked descriptor per refused request, and
+   with the drop-box path the leak existed silently since D144. The body is now
+   split into `stage`/`stageChecked`, and the `finally` covers the refusals.
+5. **The screen asks, then measures.** *Hosted apps → Deliver a release* opens
+   the picker, then a dialog names the program and the version. The version comes
+   from the operator and is checked against the store's own grammar
+   (`StagePick.version` reuses `ReleaseStore.isValidVersion`, so the two cannot
+   drift); the archive's own name only *suggests* a version, and only when the
+   suggested value already is one. A rejected version keeps the dialog open with
+   what was typed. On success the screen offers the deploy; the deploy runs the
+   same transaction as the loopback route, on its own thread, because it can
+   spend two health-gate windows.
+6. **Two actions stay two actions.** Stage and deploy are separate calls and
+   separate buttons. A staged tree that is never deployed is a candidate the
+   operator may want to inspect, and a single "install" button would hide the
+   measurement that decides whether the code replaces what is running.
+
+**What this deliberately does not do.** No directory source (the other half of
+T-12), no HTTPS archive (T-13), no digest or signature of the archive, no
+automatic stage-then-deploy in one call, no dependency installation. The deploy
+buttons for rollback, gate and the release list remain on the loopback plane and
+on `appsReleasesJson`; **no menu button** was added for rollback or gate in this
+phase.
+
+**Proven here.** `StagePickTest` **10** cases (the store's grammar and its reuse,
+a suggestion only when it is a version, a name without a version suggesting
+nothing, a suggestion always deployable, only `content://` accepted, the label
+being one line, the exact body fields, a quoted name not breaking the body, the
+deploy body carrying two fields); `LocalSourceTest` **+2** (a stream is closed on
+every early refusal — bad version, existing version, no space — and the label
+grammar); `AppStageManagerTest` **+3** (a picked stream produces the same tree the
+drop-box produces, an unknown program is refused before reading, a label that is
+a path cannot leave the log line); `GromClientContractTest` updated to API 14.
+Policy #166–#168.
+
+**Found on the way.** `docs/specs/S4-ipc-and-sdk-contract.md` still said "the
+current contract is API 12" although the surface had been 13 since D126, and it
+had **no** section for API 13 at all. It now has §17a (API 13) and §17b (API 14).
+`docs/APPS.md` §5.4 said "All twelve" control routes and did not list
+`/grom/v1/apps/stage`, which exists since D144; it is listed now, with the six
+Binder methods that were missing from its "no Binder method" paragraph.

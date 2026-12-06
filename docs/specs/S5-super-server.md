@@ -811,3 +811,54 @@ and MUST carry only the grants the operator chose when it was created.
   as such and MUST NOT be applied.
 - The secret MUST remain shown once and stored only as a digest; no list, status,
   export or log path may reproduce it.
+
+### S5-R075 — a deploy candidate is produced by a checked source, and only a whole one becomes a candidate (D144)
+
+A deploy MUST NOT depend on a tree someone wrote by hand. The source that
+produces `releases/<version>.staging/` MUST treat its input as untrusted.
+
+- The archive MUST be read from a directory the server owns, named by a bare
+  file name; a name containing a separator, `..`, a leading dot, a colon or a NUL
+  MUST be refused before a path is built from it.
+- An archive entry whose name is absolute, or contains `..`, `.`, an empty
+  segment, a colon or a NUL, MUST be refused — never normalised into a path
+  inside the program.
+- The size and file-count ceilings MUST be enforced on bytes **written**, and
+  MUST NOT exceed the release store's own ceilings; the store's disk margin MUST
+  hold after the unpack.
+- A stream that is not an archive MUST be reported apart from an archive with no
+  entries.
+- The source MUST NOT be able to create a symbolic link from an archive entry.
+- Nothing MUST be visible as a staging tree until the whole archive has been read
+  and the program's entry point found; a refusal or a crash MUST leave a
+  directory that neither the release list nor the deploy can mistake for a
+  candidate.
+- A stage and a deploy of the same program MUST NOT interleave: both own the
+  program's `releases/` directory.
+- Staging a version that is already stored MUST be refused before the archive is
+  unpacked.
+- The route that stages MUST be an operator action on the loopback plane, MUST
+  require the same token as every other control-plane route, and MUST NOT exist
+  on the data plane.
+
+### S5-R076 — a picked archive is staged by the same checked source, and the operator's name is never a path (D145)
+
+An archive that arrives from the system picker MUST be unpacked by the same
+source that serves the drop-box (S5-R075): the checks, the ceilings and the
+one-rename rule MUST NOT be re-implemented for the picker.
+
+- The input MUST be a `content://` document opened by the Android service; a
+  `file://` URI, a bare path, or a provider that refuses the read MUST be refused
+  with `STAGE_PICK_INVALID`.
+- The caller's stream MUST be closed on every path, including a refusal decided
+  before a byte of it is read.
+- The name the caller supplies MUST be a log label only. It MUST NOT be used to
+  build a path, and a control character in it MUST NOT be able to start a new
+  log line.
+- The version the operator supplies MUST be checked against the release store's
+  own grammar before anything is staged, and the screen MUST reuse that grammar
+  rather than a second copy of it.
+- Staging through the picker MUST take the same per-program deploy lock as the
+  drop-box path, so it cannot land between a deploy's preflight and its rename.
+- The deploy that follows MUST be the one transaction the loopback route runs,
+  and it MUST NOT be reachable on the data plane.

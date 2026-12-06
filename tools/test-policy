@@ -297,7 +297,7 @@ check "the doctor block is three fields and stays out of the exports" \
 #     kept its own literal that nobody bumped. The runtime must therefore report
 #     the SDK constant and carry no numeric literal of its own.
 check "the runtime reports the SDK's API version, not its own literal" \
-  bash -c "grep -q 'override fun apiVersion(): Int = GromClient.API_VERSION' $MAIN/ServerRuntime.kt && ! grep -qE 'override fun apiVersion\(\): Int = [0-9]' $MAIN/ServerRuntime.kt && grep -q 'const val API_VERSION: Int = 13' sdk/src/main/java/app/grom/sdk/GromClient.kt"
+  bash -c "grep -q 'override fun apiVersion(): Int = GromClient.API_VERSION' $MAIN/ServerRuntime.kt && ! grep -qE 'override fun apiVersion\(\): Int = [0-9]' $MAIN/ServerRuntime.kt && grep -q 'const val API_VERSION: Int = 14' sdk/src/main/java/app/grom/sdk/GromClient.kt"
 
 # 49. a phone can hold two Groms (D85). The embedding host must be able to pick
 #     the loopback control port, and a port that is taken must be reported as
@@ -818,10 +818,10 @@ check "the CPU is held awake only while a hosted program runs, and never forever
 check "hosted programs are managed from the app, through the Binder only" \
   bash -c "grep -q 'const val KEY_APPS' app/src/main/java/app/grom/server/ui/MenuModel.kt && grep -q 'panel(MenuModel.KEY_APPS)' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'private fun buildAppsSection' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'server.appsActionJson(json)' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'server.appsBackupJson(json)' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'private fun renderApps()' app/src/main/java/app/grom/server/GromActivity.kt && grep -q 'object AppsModel' app/src/main/java/app/grom/server/ui/AppsModel.kt && grep -q 'class AppsModelTest' app/src/test/java/app/grom/server/ui/AppsModelTest.kt && ! grep -nE 'HttpURLConnection|\bSocket\s*\(' app/src/main/java/app/grom/server/GromActivity.kt"
 
-# 120. API 13 is the hosted-program surface, and every method on it is gated
-#      exactly like the older ones (D126-D129).
+# 120. API 13 is the hosted-program surface and API 14 adds the release picker;
+#      every method on both is gated exactly like the older ones (D126-D129, D145).
 check "every hosted-program Binder method goes through the signer gate" \
-  bash -c "grep -q 'const val API_VERSION: Int = 13' sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q 'assertEquals(13, GromClient.API_VERSION)' sdk/src/test/java/app/grom/sdk/GromClientContractTest.kt && A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && grep -q 'String appsStatusJson()' \$A && grep -q 'String appsActionJson(String json)' \$A && grep -q 'String appsInstallJson(String json)' \$A && grep -q 'String appsLogsJson(String json)' \$A && grep -q 'String appsBackupJson(String json)' \$A && grep -q 'String appsBackupsJson(String json)' \$A && grep -q 'String appsRestoreJson(String json)' \$A && test \"\$(grep -c 'override fun apps.*Json' $MAIN/service/GromService.kt)\" -eq 7 && test \"\$(grep -A1 'override fun apps.*Json' $MAIN/service/GromService.kt | grep -c 'requireSameSigner()')\" -eq 7"
+  bash -c "grep -q 'const val API_VERSION: Int = 14' sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q 'assertEquals(14, GromClient.API_VERSION)' sdk/src/test/java/app/grom/sdk/GromClientContractTest.kt && A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && for m in 'String appsStatusJson()' 'String appsActionJson(String json)' 'String appsInstallJson(String json)' 'String appsLogsJson(String json)' 'String appsBackupJson(String json)' 'String appsBackupsJson(String json)' 'String appsRestoreJson(String json)' 'String appsStageJson(String json)' 'String appsDeployJson(String json)' 'String appsReleasesJson(String json)'; do grep -qF \"\$m\" \$A || exit 1; done && test \"\$(grep -c 'override fun apps.*Json' $MAIN/service/GromService.kt)\" -eq 10 && test \"\$(grep -A1 'override fun apps.*Json' $MAIN/service/GromService.kt | grep -c 'requireSameSigner()')\" -eq 10"
 
 # 121. The menu legend is derived from the menu, not maintained beside it
 #      (D131). A legend written as a second list drifts the first time a
@@ -1117,6 +1117,47 @@ check "an app key is created with the operator's label and chosen permissions" \
 #      the screen names.
 check "revoking an app key removes exactly that key, never a secret" \
   bash -c 'M=app/src/main/java/app/grom/server/ui/BearerKeyModel.kt && grep -q "fun revoke(" "$M" && A=app/src/main/java/app/grom/server/GromActivity.kt && grep -q "BearerKeyModel.rows(superConfig.bearerKeys)" "$A" && R=$(awk "/private fun confirmBearerRevoke\(/{f=1} f&&/private fun /&&!/confirmBearerRevoke/{exit} f{print}" "$A") && test -n "$R" && printf "%s" "$R" | grep -q "BearerKeyModel.revoke(superConfig.bearerKeys, row.keyId)" && ! printf "%s" "$R" | grep -q "emptyList()" && ! grep -q "bearerKeys" engine/src/main/java/app/grom/server/superserver/ConfigExport.kt && ! grep -q "bearerKeys" engine/src/main/java/app/grom/server/superserver/SuperServerHost.kt && E=engine/src/test/java/app/grom/server/superserver/BearerKeyTest.kt && grep -q "revoking one key leaves the other accepted" "$E" && T=app/src/test/java/app/grom/server/ui/BearerKeyModelTest.kt && grep -q "revoking one key leaves the others untouched" "$T"'
+
+# 163. An archive entry is a path this class built from checked segments, not a
+#      string it trusted (D144, T-12). `../x`, an absolute name or a dotted
+#      segment has to be refused before a File is constructed from it, and the
+#      source must stay free of Android and network imports so it is a JVM rule.
+check "a zip entry name is checked before a path is built from it" \
+  bash -c 'P=engine/src/main/java/app/grom/server/apps/source/LocalSource.kt && test -f "$P" && grep -q "private fun safePath(" "$P" && grep -q "if (normalised.startsWith(\"/\")) return null" "$P" && grep -q "if (segment == \".\" || segment == \"..\") return null" "$P" && grep -q "Codes.UNSAFE_ENTRY" "$P" && ! grep -qE "import android\.|java\.net\." "$P" && T=engine/src/test/java/app/grom/server/apps/source/LocalSourceTest.kt && grep -q "a name that climbs out of the program is refused" "$T" && grep -q "an absolute name is refused" "$T"'
+
+# 164. The archive is the operator's, and the name they give is a bare name in
+#      the server's own drop-box (D144, T-12). A path here would let a caller
+#      name any file the process can open, and a data-plane route would publish
+#      "replace this program's code" to every paired device.
+check "a stage reads a bare name from its own drop-box, on the loopback plane" \
+  bash -c 'P=engine/src/main/java/app/grom/server/apps/source/LocalSource.kt && grep -q "const val INCOMING: String = \".incoming\"" "$P" && grep -q "fun safeName(" "$P" && grep -q "if (trimmed.startsWith(\".\")) return null" "$P" && T=engine/src/test/java/app/grom/server/apps/source/LocalSourceTest.kt && grep -q "the drop-box accepts a bare zip name and nothing else" "$T" && M=engine/src/main/java/app/grom/server/apps/AndroidAppManager.kt && grep -q "File(incomingDir, name)" "$M" && grep -q "LocalSource.safeName(zipName)" "$M" && ! grep -q "File(zipName)" "$M" && R=engine/src/main/java/app/grom/server/http/Router.kt && grep -q "\"/grom/v1/apps/stage\" to Route(Action.APP_STAGE, setOf(\"POST\"))" "$R" && ! grep -q "\"/v1/apps/stage\"" engine/src/main/java/app/grom/server/superserver/SuperRouter.kt'
+
+# 165. Extraction lands in a directory nothing can deploy from, and becomes a
+#      candidate with one rename (D144, T-12). A source that wrote straight into
+#      `releases/<version>.staging/` would expose a half-unpacked tree to the
+#      very transaction it feeds.
+check "an unpack becomes a candidate with one rename, never a partial staging tree" \
+  bash -c 'P=engine/src/main/java/app/grom/server/apps/source/LocalSource.kt && grep -q "ReleaseStore.unpackingDir(layout, version)" "$P" && grep -q "unpacking.deleteRecursively()" "$P" && grep -q "if (!unpacking.renameTo(staging))" "$P" && ! grep -qE "FileOutputStream\\(File\\(ReleaseStore.stagingDir" "$P" && S=engine/src/main/java/app/grom/server/apps/ReleaseStore.kt && grep -q "const val UNPACK_SUFFIX: String = \".unpacking\"" "$S" && grep -q "fun unpackingDir(" "$S" && grep -q "!child.name.endsWith(UNPACK_SUFFIX)" "$S" && T=engine/src/test/java/app/grom/server/apps/source/LocalSourceTest.kt && grep -q "a refused stage leaves nothing a deploy could pick up" "$T" && grep -q "an interrupted unpack does not survive the next stage" "$T" && E=engine/src/test/java/app/grom/server/apps/AppDeployManagerTest.kt && grep -q "a candidate that arrived as a zip is deployed" "$E"'
+
+# 166. The screen offers only a version the store will accept, and sends only the
+#      fields the service reads (D145, API 14). A second regex would drift from
+#      the store's, and a body carrying a path would re-open the question D144
+#      settled.
+check "the release screen reuses the store's version grammar and sends no path" \
+  bash -c 'P=app/src/main/java/app/grom/server/ui/StagePick.kt && test -f "$P" && test "$(grep -c "ReleaseStore.isValidVersion(" "$P")" -ge 2 && grep -q "\"uri\" to uri" "$P" && grep -q "\"name\" to displayName(fileName)" "$P" && ! grep -q "\"zip\"" "$P" && ! grep -q "\"path\"" "$P" && ! grep -qE "import android\." "$P" && ! grep -qE "val secret|secret:" "$P" && T=app/src/test/java/app/grom/server/ui/StagePickTest.kt && grep -q "a version the screen accepts is a version the store accepts" "$T" && grep -q "the stage body names exactly the fields the service reads" "$T"' 
+
+# 167. A picked archive is a document, not a path, and the service is the only
+#      layer that opens it (D145, S4-R062). A `file://` URI or a bare path would
+#      be a caller naming any file the process can read.
+check "a picked archive is opened as a content document, never as a path" \
+  bash -c 'S=engine/src/main/java/app/grom/server/service/GromService.kt && grep -q "private fun openPicked(raw: String)" "$S" && grep -q "if (uri.scheme != \"content\") return null" "$S" && grep -q "contentResolver.openInputStream(uri)" "$S" && grep -q "LocalSource.Codes.PICK_INVALID" "$S" && P=engine/src/main/java/app/grom/server/apps/source/LocalSource.kt && grep -q "const val PICK_INVALID = \"STAGE_PICK_INVALID\"" "$P" && A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && grep -q "String appsStageJson(String json);" "$A" && grep -q "String appsDeployJson(String json);" "$A" && grep -q "String appsReleasesJson(String json);" "$A" && C=sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q "const val API_VERSION: Int = 14" "$C"'
+
+# 168. The bytes arrive from a caller and are closed on every path, and the
+#      staging body is shared with the drop-box path (D145). A stream left open
+#      on the refusals decided before a read is one leaked descriptor per refused
+#      pick, and a second staging body would be a second set of rules.
+check "a picked stream is closed on every path and staged by the one body" \
+  bash -c 'P=engine/src/main/java/app/grom/server/apps/source/LocalSource.kt && grep -q "): Result = try {" "$P" && grep -q "stageChecked(layout, version, entry, input, freeBytes, maxFiles, maxBytes, diskMargin)" "$P" && grep -q "runCatching { input.close() }" "$P" && M=engine/src/main/java/app/grom/server/apps/AndroidAppManager.kt && grep -q "fun stageStream(" "$M" && grep -q "stageInput(spec, version, LocalSource.label(label), input)" "$M" && grep -q "return stageInput(spec, version, name, FileInputStream(archive))" "$M" && T=engine/src/test/java/app/grom/server/apps/source/LocalSourceTest.kt && grep -q "a stream is closed even when the version alone refuses the stage" "$T" && E=engine/src/test/java/app/grom/server/apps/AppStageManagerTest.kt && grep -q "a picked stream becomes the same tree the drop-box produces" "$E" && A=app/src/main/java/app/grom/server/GromActivity.kt && grep -q "server.appsStageJson(body)" "$A" && grep -q "server.appsDeployJson(body)" "$A" && ! grep -q "File(.*\.incoming" "$A"'
 
 echo
 TOTAL=$((PASS + FAIL))

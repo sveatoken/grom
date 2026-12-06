@@ -43,24 +43,26 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1AE — the SSH check explains itself, and EdDSA is there before the handshake** | **done** | a report of "Test connection says *failed*" exposed three defects on the same path, none of them about the operator's VPS: `SshKeys.ensureProvider()` is now called by `SshTunnelManager.open()` before the client is built, so a **password** target can verify an `ssh-ed25519` host key (previously the CC0 provider was registered only as a side effect of the key path, and a stock OpenSSH server offers Ed25519 by default); `sshRun` keeps the thrown exception instead of discarding it through `getOrNull()`, so the screen names the reason (`ssh_err_call`) rather than reporting "SSH: failed"; and `sshConnect`/`sshVerify`, the only two SSH methods that let an `ApiException` escape over Binder, now map it to `GROM_E_<code>` like their siblings. D141, S5-R073 |
 | **1AF — a client can be told how to connect, and the SDK can do what the server offers** | **done** | `app/.../ui/ConnectModel.kt` (new, pure Kotlin) is the only place that decides whether a client-facing URL exists at all: a live tunnel's measured `https` address first, then the measured `host:port` for loopback/LAN, and **no** URL over a stopped, failed or stale plane, or a wildcard bind; the *Public access* card shows that URL, the `Authorization: Bearer YOUR_APP_KEY` header, the scopes the enabled keys share, one `curl` line and a **Copy server URL** row that copies the URL and nothing else; `sdk/.../GromConnectClient.kt` gained `GromCredential.AppKey(secret)` and `appKey(secret)`, and both `call` and `aiChatStream` send the bearer header; S6's "two mechanisms" became three; the *External servers* / *Public access* subtitles and guides now say which one is the tunnel and which one is the local API. D142, S6-R037, S6-R038 |
 | **1AG — an app key is named, scoped and revoked one at a time** | **done** | `app/.../ui/BearerKeyModel.kt` (new, pure Kotlin, no `android.*`) derives the grantable list from `PeerScope.PEER_GRANTABLE`, normalises the label (blank → `app`, too long refused, never truncated), validates the ticked scopes (empty, unknown or non-grantable are refused), builds the list rows (label, id, stored scopes, `unreadable` when the list cannot be decoded) and revokes exactly one key by id (`null` for an id that is not present). The create dialog takes a label and a checkbox per grantable permission; the list names every key and the revoke path is a picker plus a confirmation that names the one key, with "Revoke all" kept inside the picker. The secret is still shown once and never read back. D143, S5-R074 |
+| **1AH — a candidate arrives as a ZIP, and becomes a staging tree in one rename** | **done** | `apps/source/LocalSource.kt` (new) is the first producer of the `releases/<version>.staging/` tree T-11 consumes: it unpacks a ZIP the operator dropped in `files/grom/apps/.incoming/`, refusing an unsafe entry name (absolute, `..`, `.`, empty segment, colon, NUL) rather than normalising it, counting bytes **written** against the store's own ceilings, and leaving the store's disk margin; extraction lands in `releases/<version>.unpacking/` and becomes `.staging/` with one `renameTo` only after the whole archive was read and the entry point found, so a refusal or a crash leaves nothing a deploy would start; a single wrapper directory is unwrapped only when the entry point is missing at the root and present inside it. `AndroidAppManager.stage()` resolves a bare name inside the drop-box and takes the same `deployLock` as `deploy()`; `POST /grom/v1/apps/stage` is operator-only with no data-plane route. No new dependency (`java.util.zip`), no Binder method, no UI, no `API_VERSION` change. D144, S5-R075 |
+| **1AI — the picker hands over a document, and the phone finishes the deploy** | **done** | `ui/StagePick.kt` (new, pure Kotlin) decides the three rules on the JVM: the version offered is the store's own grammar (`ReleaseStore.isValidVersion`), the archive's name only *suggests* one, and only `content://` is a document the service may open. API 14 adds `appsStageJson`, `appsDeployJson` and `appsReleasesJson`, all behind `requireSameSigner()`; the service is the only layer with a `ContentResolver`, so it opens the picked stream and calls the same `stageInput` body the drop-box uses — every D144 check, one code path. *Hosted apps → Deliver a release* picks a ZIP, names the program and version, stages, then offers the real deploy transaction. The picker path exposed a descriptor leak in `LocalSource.stage` (the caller's stream stayed open on the four refusals decided before a read), now closed on every path. No new route, no new dependency, no directory or HTTPS source (T-13). D145, S4-R062 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
-| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the twelve `/grom/v1/apps/*` control routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB. Still missing: dependency installation, the sources that produce a candidate (T-12/T-13), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
+| **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the thirteen `/grom/v1/apps/*` control routes, Binder API 13, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB. Still missing: dependency installation, the ways an operator hands Grom a candidate (the T-12 ZIP source landed as 1AH, but its picker/UI is API 14; the directory source and T-13 are not built), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
 | **4 — multi-device** | blocked by 3 | `cluster/` — identity/pairing delivered as 1F and the hub as 1G; placement, discovery and a phone-side roster remain |
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.39.0` (versionCode 41). **Phase 1AF** (the address a client
-can use, and the app key the SDK can send, D142) was released as `v0.38.0` and
-is described in §18. **Phase 1AG** (per-key labels, chosen permissions and
-single-key revocation, D143) is released as `v0.39.0` and described in §19; like
-1AF it adds no route, no dependency, no Binder method and no `API_VERSION`
-change. The fifteen gates in `tools/run-gates` are the baseline;
-every phase below adds tests, not gates that replace them.
+Current version: `0.40.0` (versionCode 42). **Phase 1AH** (a deploy candidate
+that arrives as a ZIP, D144) and **phase 1AI** (the system picker, API 14 and the
+*Hosted apps → Deliver a release* flow, D145) are released as `v0.40.0` and are
+described in §20 and §21. 1AI raises `GromClient.API_VERSION` from 13 to 14 and
+adds three Binder methods; it adds no route and no dependency. The fifteen gates
+in `tools/run-gates` are the baseline; every phase below adds tests, not gates
+that replace them.
 
-**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD, 1AE, 1AF and 1AG are
-released as `v0.33.0`, `v0.34.0`, `v0.35.0`, `v0.36.0`, `v0.37.0`, `v0.38.0` and
-`v0.39.0`.** They are described in §13–§19.
+**Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD, 1AE, 1AF, 1AG, 1AH and
+1AI are released as `v0.33.0`, `v0.34.0`, `v0.35.0`, `v0.36.0`, `v0.37.0`,
+`v0.38.0`, `v0.39.0` and `v0.40.0`.** They are described in §13–§21.
 "Done" on a row means the code and its JVM tests are in the tagged tree and the
 release workflow built and published both APKs — not that anything was measured
 on a physical phone (B2). For 1AC specifically, the live edge was exercised from
@@ -70,19 +72,20 @@ the host key and a request carried end to end through the tunnel were measured
 §15.3 rather than smoothed over. The renewal moment of a full 60-minute session
 and everything on a physical device were not measured.
 
-**The next concrete action** is still **T-12/T-13, the sources that produce a
-candidate**, because T-11 now consumes one: a deploy reads
-`releases/<version>.staging/` and refuses with `DEPLOY_STAGING_MISSING` when
-nothing put it there. Until T-12 (a local directory or ZIP through the system
-picker) or T-13 (an HTTPS archive) exists, the transaction is reachable only by an
-operator or a test that stages the tree by hand. T-16/T-17, T-03 and T-11 landed
-as 1Y, 1Z and 1AB; 1AC added the public URL and the static bearer key (D137,
-D138) and is released as `v0.35.0`; 1AD audited both and fixed the defects it
-found (D139) in `v0.36.0`; 1AE fixed the SSH check path (D141) in `v0.37.0`; 1AF
-told a client how to connect and taught the SDK the app key (D142) in `v0.38.0`;
-1AG added labels, chosen permissions and single-key revocation (D143) in
-`v0.39.0`. T-05, T-06 and T-07 still have no file, and §4
-records what that means for closing 1B. §9–§18 below record exactly what landed,
+**The next concrete action** is **the directory source (the rest of T-12), then
+T-13**. The ZIP half of T-12 landed as 1AH and the way an operator **hands** Grom
+the archive landed as 1AI (`ACTION_GET_CONTENT` → `appsStageJson` → the same
+`LocalSource`, plus the *Deliver a release* flow and the deploy that follows), so
+a phone can now deliver and deploy a release without a shell. A **directory**
+source still needs a recursive SAF walk, and T-13 (an HTTPS archive) is a
+separate decision and is not started. T-16/T-17, T-03 and T-11
+landed as 1Y, 1Z and 1AB; 1AC added the public URL and the static bearer key
+(D137, D138) and is released as `v0.35.0`; 1AD audited both and fixed the defects
+it found (D139) in `v0.36.0`; 1AE fixed the SSH check path (D141) in `v0.37.0`;
+1AF told a client how to connect and taught the SDK the app key (D142) in
+`v0.38.0`; 1AG added labels, chosen permissions and single-key revocation (D143)
+in `v0.39.0`. T-05, T-06 and T-07 still have no file, and §4
+records what that means for closing 1B. §9–§20 below record exactly what landed,
 what is deliberately still open, and why.
 
 ---
@@ -281,7 +284,7 @@ needs first. Deliverables: T-10 … T-20, T-38.
 | backup | `AppBackupTest` | checksummed manifest; all-or-nothing restore |
 | device checklist | §V.5 of the master plan | **cannot be signed without hardware** |
 | deploy transaction | **built as phase 1AB** — `apps/DeployTransaction.kt`, gated by `DeployTransactionTest` and `AppDeployManagerTest`; the T-20 fixture exists as `engine/src/test/.../fixtures/FixtureApp.kt` | `DeployTransactionTest`, `AppDeployManagerTest` |
-| local + HTTPS sources | **not built** — `apps/source/LocalSource.kt` and `apps/source/HttpSource.kt` do not exist (T-12, T-13) | — |
+| local + HTTPS sources | **built for the phone path** — `apps/source/LocalSource.kt` (1AH, D144) plus the picker and Binder surface (1AI, D145) stage a ZIP that the operator chose with `ACTION_GET_CONTENT`; the directory half and `apps/source/HttpSource.kt` (T-13) are **not built** | `LocalSourceTest`, `AppStageManagerTest`, `StagePickTest` |
 | Node runtime adapter | **not built** — `apps/runtime/NodeRuntime.kt` does not exist (T-14); the launch contract is `apps/AppLauncher.kt` | — |
 | static host | **not built** — `apps/StaticHost.kt` does not exist (T-15) | — |
 | retention | `ReleaseStoreTest` (`apps/ReleaseStore.kt`) | current + previous + three older proven releases, bytes reclaimed reported, unproven never pruned |
@@ -1069,13 +1072,13 @@ Tasks closed, each mapped to the class that actually exists:
 
 | Task | Why it is next, and what is missing |
 |---|---|
-| T-12, T-13 — local and HTTPS sources | A definition points at a directory the operator already filled. There is no "install this artifact" step, and no `npm` on the device (APPS.md §2), so dependencies must arrive vendored. T-03 landed as phase 1Z: the store that receives an artifact exists; what is missing is the source that produces one |
+| T-12, T-13 — local and HTTPS sources | A definition points at a directory the operator already filled. There is no "install this artifact" step, and no `npm` on the device (APPS.md §2), so dependencies must arrive vendored. T-03 landed as phase 1Z (the store that receives an artifact) and T-12's ZIP half landed as phase 1AH (`apps/source/LocalSource.kt`, D144). The picker that hands the archive to it landed as phase 1AI (API 14, D145). Still missing: the directory source, and T-13 |
 | T-18 — secret sets | **Landed (D128)**: `secretEnv` names are sealed at rest and an unreadable one refuses the start. What is still missing is a UI to *enter* a new value for an existing program (the definition dialog replaces it whole) |
 | T-19 — UI card | **Landed (D126)**: `Meni → Hosted apps`, backed by Binder API 13 |
 | T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 162), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 168), `docs/APPS.md`.
 
 ---
 
@@ -1109,7 +1112,7 @@ Still open, and why:
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 162), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 168), `docs/APPS.md`.
 
 ---
 
@@ -1153,7 +1156,7 @@ hostname for which client) — the tunnel or a relay remains how the world reach
 the data plane; and the deploy transaction (T-11), which landed as phase 1AB (§14)
 in, now has a gate (T-04, §13), and still has no source (T-12/T-13).
 
-Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 162), `GatewayTest` (15
+Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 168), `GatewayTest` (15
 cases against a real loopback program), `AppsRouterTest` (13 cases), `docs/APPS.md`
 §5.4a, `docs/specs/S5-super-server.md` S5-R066.
 
@@ -1212,7 +1215,7 @@ pointers are flipped, and the program is started again. No network, no compiler.
 A start that fails after the swap is reported **beside** the rollback, not folded
 into it: the version did change, and hiding that would hide which one is on disk.
 
-Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 162), `ReleaseStoreTest`
+Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 168), `ReleaseStoreTest`
 (34 cases on the JVM, 23 when 1Z landed), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
 (13 cases), `RouterTest` (`AppsRoutesTest` adds the three control-plane routes),
 `docs/APPS.md` §5.4a, `docs/specs/S5-super-server.md` S5-R067.
@@ -1271,7 +1274,7 @@ changes. The streak, not the running total, is what passes the gate.
 landed as **1AB** (§14); the sources that produce a candidate (T-12/T-13); a UI
 action for `prove`/`requireGate`; and any measurement on a physical phone.
 
-Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 162), `HealthGateTest`
+Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 168), `HealthGateTest`
 (15 cases), `HealthGateRunnerTest` (6 cases), `AppProbeTest` (6 cases against a
 real loopback `ServerSocket`), `AppHealthGateManagerTest` (7 cases, three of them
 exercising a real spawn, and one of those answering it on the port the manager
@@ -1675,3 +1678,140 @@ after the file was restored byte-identically.
 2. **No scope editing, expiry or rotation window** — replacing a key is "issue a
    new one, revoke the old". That is a decision, not an omission (§19.1).
 3. **No third-party app** reading a key from this screen.
+
+---
+
+## 20. A candidate arrives as a ZIP (D144, T-12 half)
+
+Phase **1AH**, released as `v0.40.0`. T-11 landed a transaction
+that reads `releases/<version>.staging/`; nothing produced one. This phase is the
+producer for the ZIP case, and nothing else:
+
+| The piece | File | What it is |
+|---|---|---|
+| The source | `apps/source/LocalSource.kt` (new, pure Kotlin over `java.io`/`java.util.zip`) | Checks every entry name before a path is built, counts bytes **written** against the store's ceilings, enforces the store's disk margin, unpacks into `releases/<version>.unpacking/`, and turns it into `.staging/` with one `renameTo` |
+| The drop-box | `files/grom/apps/.incoming/<name>` | The only directory a stage reads from; the name is a bare file name, checked by `LocalSource.safeName` |
+| The manager | `AndroidAppManager.stage()` | Resolves the name inside the drop-box, takes the same `deployLock` as `deploy()`, reports `files`/`bytes`/`entry` |
+| The route | `POST /grom/v1/apps/stage` | Operator-only, `{"id","version","zip"}`; audited as `apps.stage` / `apps.stage.failed`; **no** data-plane route |
+
+### 20.1 Why a ZIP, and what "one rename" buys
+
+A ZIP is one picker result, one integrity unit and one file to delete, and
+`java.util.zip` is in the JDK and on Android — so the phase adds **no
+dependency**. The rename is the safety property: a half-unpacked archive lives in
+`<version>.unpacking`, which is not a version, not a staging tree and invisible to
+both the release list and the deploy. `retain` reclaims a stale one
+(`ReleaseStore.UNPACK_SUFFIX`), and a refused stage deletes it immediately.
+
+The ceiling is on what is **written**, never on the size a ZIP header claims: a
+header can lie, and a decompression bomb is what a lying header looks like.
+
+### 20.2 Proven here
+
+**On the JVM:** `LocalSourceTest` **21** cases — the staging tree and its exact
+contents, the unpacking directory gone, the wrapper strip and the rule that a
+correct tree is not flattened, entry point missing, `../`, absolute, `./`,
+backslash traversal, a non-archive, an empty archive (a distinct code from a
+non-archive), an archive of directories only (not called empty), the file
+ceiling, the byte ceiling, the disk margin, an unmeasurable filesystem not being
+a refusal, a path as a version, an existing version, an interrupted unpack not
+surviving the next stage, four refusals all leaving nothing behind, and the
+drop-box name grammar.
+
+`AppStageManagerTest` **5** cases — unknown program, a name that is a path (five
+forms), a missing archive, a successful stage producing exactly the tree `deploy`
+reads, and a refused archive leaving no staging tree.
+`AppDeployManagerTest` **+1** — **the join**: a candidate that arrived as a ZIP,
+staged, then deployed through the real transaction with a real child JVM, and
+`app/version.txt` holding the archive's value afterwards.
+`AppsRoutesTest` **+2** — `/apps/stage` is an operator POST and never a GET; the
+same test covers `/apps/deploy`, which had **no route test at all** before this
+phase despite being released in 1AB.
+
+Module totals: `:engine` 1348 → **1377** tests (classes 140 → **142**); the whole
+JVM suite is **174 classes / 1716 tests**, 0 failures, 1 skipped.
+
+`tools/test-policy` grows from 162 to **165**: #163 pins the segment check and the
+absence of Android/network imports in the source; #164 pins that the drop-box name
+is a bare name and the route is loopback-only; #165 pins the
+unpacking→staging rename, so extraction can never write straight into a staging
+tree. Each was shown red on a regression and green again after the file was
+restored byte-identically.
+
+### 20.3 Not proven, and deliberately not done
+
+1. **No physical phone** — the picker, the drop-box as a directory the operator can
+   reach, and the whole flow under Doze are unmeasured (B2). `androidTest` is
+   still empty.
+2. **No UI and no Binder method** *in this phase*. That gap was closed by phase
+   1AI (§21, API 14, D145): the archive is now handed over by the system picker.
+3. **No directory source** (the other half of T-12) and **no HTTPS archive**
+   (T-13).
+4. **No signature or digest check of the archive** — the operator is the one who
+   put it there, and the deploy's health gates are the only proof of the code.
+5. **No dependency installation** — the archive must already contain
+   `node_modules` (APPS.md §2).
+
+## 21. The picker hands over a document (D145, T-12 completed for the phone)
+
+Phase **1AI**, released as `v0.40.0`. D144 produced a staging tree from a ZIP;
+the only ways in were a shell and a loopback route that also needs a shell. This
+phase is the last metre: a file chooser, and the three Binder methods that let
+the phone finish the deploy.
+
+| The piece | File | What it is |
+|---|---|---|
+| The picker | `GromActivity.pickRelease()` | `ACTION_GET_CONTENT` + `CATEGORY_OPENABLE`, MIME-filtered; the operator's choice *is* the read grant |
+| The dialog | `showStageDialog(uri)` | program chooser, version field (suggested from the file name only when the suggestion already is a version), "Stage" that keeps the dialog open on a rejected version |
+| The rules | `ui/StagePick.kt` (new, pure Kotlin) | the store's grammar reused, `content://` only, one-line label, the two request bodies |
+| The manager | `AndroidAppManager.stageStream()` | the same staging body as `stage()`, with a caller-opened stream |
+| The Binder surface | API 14 in `IGromServer.aidl` | `appsStageJson`, `appsDeployJson`, `appsReleasesJson`, all behind `requireSameSigner()` |
+| The service | `GromService.appsStageJson` | opens the `content://` document, answers `STAGE_PICK_INVALID` for anything else, hands the stream to the engine |
+| The screen | *Hosted apps → Deliver a release* | stage, then offer the deploy |
+
+### 21.1 Why the stream, and what the two paths share
+
+The picker hands back one `content://` URI, not a path, so there is nothing in
+the drop-box to name. Rather than copy the file into `.incoming` first (double
+I/O, a second place to clean up, and a copy the ceilings would have to guard
+again), the service opens the stream and the manager unpacks it directly. The
+manager's `stageInput` is the one body both entry points call, so the picker
+path inherits every D144 rule: segment checks before a path is built, ceilings on
+bytes **written**, the store's disk margin, and one `renameTo` from
+`<version>.unpacking` to `<version>.staging`.
+
+### 21.2 The leak that the new path exposed
+
+`LocalSource.stage` closed the caller's stream only around the extraction, so the
+refusals decided before a byte was read (`BAD_RELEASE_VERSION`,
+`RELEASE_EXISTS`, `INSUFFICIENT_SPACE`, `STAGE_DIRECTORY_FAILED`) returned with
+the stream open. On the drop-box path that was an invisible descriptor leak; on
+the Binder path it would be one per refused request. The body is split into
+`stage`/`stageChecked` and the `finally` now covers every refusal. `LocalSourceTest`
+asserts it with a tracked stream and three early refusals.
+
+### 21.3 Proven here
+
+`StagePickTest` **10** cases; `LocalSourceTest` **+2**; `AppStageManagerTest`
+**+3**; `GromClientContractTest` moved to API 14. Policy **#166–#168**: the
+picker model reuses the store grammar and never sends a path field; the service
+accepts only `content://`; the app offers stage and deploy and never builds the
+program's directory itself.
+
+Module totals: `:engine` 1377 → **1382** tests; `:app` 126 → **136** on each
+flavour (13 classes); the whole JVM suite is **176 classes / 1741 tests**, 0
+failures, 1 skipped. `tools/test-policy` grows from 165 to **168**; each new
+check was shown red on a regression and green again after the file was restored
+byte-identically.
+
+### 21.4 Not proven, and deliberately not done
+
+1. **No physical phone** — the picker itself, the dialog, the Spinner, the deploy
+   under Doze and the read grant surviving a process restart are unmeasured
+   (B2). `androidTest` is still empty.
+2. **No directory source** (the other half of T-12) and **no HTTPS archive**
+   (T-13).
+3. **No digest or signature of the archive.** The operator chose the file; the
+   deploy's two health gates are still the only proof of the code.
+4. **No rollback or gate button.** Those remain loopback routes; API 14 exposes
+   the release list but not a rollback action.

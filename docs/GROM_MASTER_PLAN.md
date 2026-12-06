@@ -173,7 +173,7 @@ row can be "good" and still improved.
 | 5 | Dashboard | **not needed** | another listener, session store and XSS surface for a device whose urgent question is "is it running?" | replaced by the monochrome single screen (D36) plus a terminal CLI; no SPA |
 | 6 | `lib*.so` from `nativeLibraryDir` | **good** | exactly right: exec of app-private files is denied to apps targeting API 29+ | kept, extended to every runtime (D34, S3-R001) `[SHIPPED]` for Node |
 | 7 | Release directories + stable port | **good** | atomic deploy and a URL that survives a version bump | kept: `apps/<id>/releases/<version>/` + pointer file, port from the allocator `[SHIPPED]` (T-03, D134) |
-| 8 | Health check before switching traffic | **good, improve** | one probe can pass on a process that dies a second later, and a stable port forbids true blue/green | candidate on a temporary port, two consecutive passes, cutover, probe again, auto-rollback `[SHIPPED]` (T-04/T-11, D135/D136); a candidate **source** is still missing (T-12/T-13) |
+| 8 | Health check before switching traffic | **good, improve** | one probe can pass on a process that dies a second later, and a stable port forbids true blue/green | candidate on a temporary port, two consecutive passes, cutover, probe again, auto-rollback `[SHIPPED]` (T-04/T-11, D135/D136); the ZIP source is delivered (T-12 half, D144/D145); the directory and HTTPS sources are still missing (T-12/T-13) |
 | 9 | Last five releases for rollback | **good** | cheap insurance; disk is the only cost | kept: five by default, pruned oldest-first and only after the release passed its gate `[SHIPPED]` (T-03, D134) |
 | 10 | Ed25519 pairing, signed responses | **good, improve** | the right primitive, but pairing without scopes is all-or-nothing | kept with node identity, per-pairing scopes, explicit approval `[SHIPPED]` (D70–D75) |
 | 11 | Keystore-encrypted env secrets | **good** | the one place a stored secret is worth more than the process reading it; Grom already does this for the LNbits key | generalised from one backend key to per-app secret sets `[SHIPPED]` (D128, `AppRegistry`) |
@@ -324,7 +324,7 @@ repository is built on (§0.3).
 | subsystem | responsibility | today | new code | durable state | status |
 |---|---|---|---|---|---|
 | **Device identity** | stable local node id + Ed25519 identity key, nothing from hardware | `cluster/NodeIdentity.kt` `[SHIPPED]` | — | `identity.json` (public), Keystore-sealed seed | done |
-| **App manager** | install, version, deploy, roll back, uninstall | `apps/AndroidAppManager.kt` — install/uninstall/start/stop/restart/backup/deploy; `apps/ReleaseStore.kt` — releases, pointers, retention, rollback, promote/publish/install; `apps/DeployTransaction.kt` — the staged cutover (T-11) | the deploy **sources** (T-12/T-13) and dependency installation | `apps/<id>/` | partial |
+| **App manager** | install, version, deploy, roll back, uninstall | `apps/AndroidAppManager.kt` — install/uninstall/start/stop/restart/backup/deploy; `apps/ReleaseStore.kt` — releases, pointers, retention, rollback, promote/publish/install; `apps/DeployTransaction.kt` — the staged cutover (T-11) | the directory and HTTPS deploy **sources** (T-12/T-13) and dependency installation; the ZIP path is delivered (D144/D145) | `apps/<id>/` | partial |
 | **Service manager** | supervise children, restart policy, dependency order, shutdown | `apps/AppSupervisor.kt` `[SHIPPED]` | `apps/DependencyGraph.kt` | in memory + `state.json` | partial |
 | **Process supervision** | spawn, capture stdout, timeouts, kill the group | `agent/NodeAgentProcess.kt` `[SHIPPED]`, `apps/AndroidAppManager.kt` `[SHIPPED]` | generic `proc/ChildProcess.kt` | none | partial |
 | **Ports** | allocate, reserve, collide, bind loopback | fixed 47001/47002 plus automatic bands `47003..47099` (data plane), `47100..47199` (control), `47200..47299` (programs); `apps/AppPorts.kt` `[SHIPPED]` | — | remembered per program | done |
@@ -433,7 +433,7 @@ launcher.
 | source | mechanism | outbound | phase |
 |---|---|---|---|
 | **local directory** | operator copies a tree, imports it through the system picker (`ACTION_OPEN_DOCUMENT_TREE`); no broad storage permission | none | 2 |
-| **ZIP / tar.gz** | same picker, one archive, extracted to staging with traversal checks | none | 2 |
+| **ZIP / tar.gz** | same picker, one archive, extracted to staging with traversal checks — **built** for ZIP as `apps/source/LocalSource.kt` plus API 14 and *Hosted apps → Deliver a release* (D144, D145) | none | 2 |
 | **HTTPS archive** | operator types a URL; one GET on tap, `https` only, no redirects, 64 MiB cap, optional SHA-256 pin | one, operator-initiated | 2 `[DECISION]` |
 | **git** | needs a client. `git` is GPL-2.0 (§R.3); `isomorphic-git` (MIT) inside Node is the permissive path but becomes the first bundled JS dependency, which D3 resists | one | 3 `[RESEARCH]` |
 | **binary / package** | a binary cannot be executed where it downloads (§G.2 note) | none | 3 `[DEVICE]` |
@@ -509,9 +509,10 @@ against `apps/AppProbe.kt`. It is wired to `AndroidAppManager.prove()` and to
 `createRelease(requireGate = true)`, so a release is recorded as `proven` only
 when the gate passed. Steps 1, 2, 4, 5, 6 and 8 are the deploy transaction
 (T-11) and were built in phase 1AB as `apps/DeployTransaction.kt` with
-`ReleaseStore.promote`/`publish`/`install`; what is still missing is a source that
-produces a candidate (T-12/T-13), so a deploy is refused with
-`DEPLOY_STAGING_MISSING` until something puts `releases/<version>.staging/` there.
+`ReleaseStore.promote`/`publish`/`install`. A source now produces a candidate:
+the ZIP source (D144) and the picker that feeds it (D145) put
+`releases/<version>.staging/` there from a file the operator chooses on the phone.
+The directory and HTTPS sources (T-12's other half, T-13) remain unbuilt.
 The `FAILED` in step 3 means the gate's `FAILED`/`TIMED_OUT`/`UNSTABLE`, each with
 its own stable code. The transaction inserts one step the plan does not name:
 `INSTALL`, because the launcher runs `app/` and the promoted release has to be
@@ -1577,10 +1578,10 @@ bearer header, the shared scopes, one `curl` line and a **Copy server URL** row)
 and `:sdk` gained `GromCredential.AppKey`, so it can send what the server accepts;
 it is released as `v0.38.0`. Phase 1AG (D143) then made an app key a named object
 with chosen permissions and a single-key revocation; it is released as
-`v0.39.0`. The roadmap's §1 names T-12/T-13
-(the deploy sources)
-as the next concrete action, because the transaction of phase 1AB consumes a
-candidate that nothing in the tree produces yet.
+`v0.39.0`. Phases 1AH/1AI (D144, D145) produced the deploy candidate (a ZIP) and
+the picker plus API 14 that hand it over from the phone; they are released as
+`v0.40.0`. The roadmap's §1 names T-12's remaining half (the directory source)
+and T-13 (the HTTPS archive) as the next code action.
 
 Gate: `tools/run-gates` **15/15**, plus `AppSpecTest`, `AppPortsTest`,
 `AppSupervisorTest`, `AppSecretsTest` and `PairingTest`, plus the
@@ -1671,7 +1672,7 @@ Numbered, file-level, in dependency order. "Gate" names the check that proves it
 |---|---|---|---|
 | T-10 ✅ | app supervisor: state machine, crash window, backoff, quarantine | `apps/AppSupervisor.kt` | `AppSupervisorTest` |
 | T-11 ✅ | staged deploy: candidate on a temporary port, gate, promote, install, start on the stable port, gate again, publish last, roll back on failure — including a first deploy with no `current` release. Phase 1AB, released as `v0.34.0` | `apps/DeployTransaction.kt` (`AppDeploy`, `Step`, `Effects`, `Report`), `apps/ReleaseStore.kt` (`promote`, `publish`, `install`, `restorePrevious`, `discardPrevious`), `apps/AppLauncher.kt` (`codeDir`), `apps/AndroidAppManager.kt` (`deploy`), `POST /grom/v1/apps/deploy` | `DeployTransactionTest` (14), `DeployTransactionTest`'s recorder keeps the order, `AppDeployManagerTest` (8, spawns `fixtures/FixtureApp.kt` for the happy path and the stable-gate rollback); the sources are T-12/T-13 |
-| T-12 | deploy source: directory and ZIP through the system picker | `apps/source/LocalSource.kt` | `LocalSourceTest` |
+| T-12 ◐ | deploy source: **ZIP is built** — the system picker hands a `content://` document to `appsStageJson` (API 14), which unpacks it with traversal checks; the **directory** half is not built | `apps/source/LocalSource.kt`, `apps/source/` + API 14 | `LocalSourceTest` (23), `AppStageManagerTest` (8), `StagePickTest` (10) |
 | T-13 | deploy source: HTTPS archive, operator URL, no redirects, size cap | `apps/source/HttpSource.kt` | `HttpSourceTest` (raw-socket fixture, as in `HttpJsonClientTest`) |
 | T-14 | Node runtime adapter promoting the current launch contract | `apps/runtime/NodeRuntime.kt` | `NodeRuntimeTest`, agent suite unchanged |
 | T-15 | static site handler: traversal refusal, MIME allow-list | `apps/StaticHost.kt` | `StaticHostTest` |
