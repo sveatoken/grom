@@ -2,6 +2,7 @@
 package app.grom.server.superserver
 
 import app.grom.server.http.Json
+import app.grom.server.superserver.net.OperatorPublicUrl
 import app.grom.server.superserver.nostr.Nip19
 import app.grom.server.superserver.nostr.RelayUrl
 
@@ -87,6 +88,11 @@ object ConfigExport {
                 "bind" to config.bind.name,
                 "port" to config.port,
                 "auth" to config.auth.name,
+                // The published address travels: it is public by construction and
+                // it is what the external bridge is meant to point clients at
+                // (D150). It is labelled as the operator's, never as measured.
+                "publicUrl" to OperatorPublicUrl.normalize(config.operatorUrl),
+                "publicUrlSource" to "operator",
                 "statusPath" to "/v1/status"
             ),
             "lightning" to linkedMapOf(

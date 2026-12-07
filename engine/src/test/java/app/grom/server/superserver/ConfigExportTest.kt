@@ -106,6 +106,24 @@ class ConfigExportTest {
     }
 
     @Test
+    fun thePublishedAddressTravelsToTheBridgeAsTheOperatorsOwn() {
+        val parsed = JsonParser.parseObjectOrNull(
+            ConfigExport.render(config.copy(operatorUrl = "https://GROM.example.com/"), emptyMap())
+        )!!
+        val dataPlane = parsed["dataPlane"] as Map<*, *>
+        assertEquals("https://grom.example.com", dataPlane["publicUrl"])
+        assertEquals("operator", dataPlane["publicUrlSource"])
+
+        val unset = JsonParser.parseObjectOrNull(ConfigExport.render(config, emptyMap()))!!
+        assertNull((unset["dataPlane"] as Map<*, *>)["publicUrl"])
+        // A value the engine refuses to publish never travels either.
+        val refused = JsonParser.parseObjectOrNull(
+            ConfigExport.render(config.copy(operatorUrl = "http://plain.example"), emptyMap())
+        )!!
+        assertNull((refused["dataPlane"] as Map<*, *>)["publicUrl"])
+    }
+
+    @Test
     fun unsetReferenceFieldsRenderAsNull() {
         val parsed = JsonParser.parseObjectOrNull(
             ConfigExport.render(SuperServerConfig(), emptyMap())

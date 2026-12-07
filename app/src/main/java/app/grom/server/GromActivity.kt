@@ -52,6 +52,7 @@ import app.grom.server.superserver.SuperServerConfig
 import app.grom.server.superserver.SuperServerConfigStore
 import app.grom.server.superserver.auth.Ed25519
 import app.grom.server.superserver.auth.PasswordHash
+import app.grom.server.superserver.net.OperatorPublicUrl
 import app.grom.server.superserver.nostr.Nip19
 import app.grom.server.superserver.nostr.RelayUrl
 import app.grom.server.superserver.nostr.RemoteBridgeHint
@@ -176,6 +177,8 @@ class GromActivity : Activity() {
     private lateinit var connectLocalRow: Pair<LinearLayout, TextView>
     private lateinit var connectLanRow: Pair<LinearLayout, TextView>
     private lateinit var connectRemoteRow: Pair<LinearLayout, TextView>
+    private lateinit var connectPublishedRow: Pair<LinearLayout, TextView>
+    private lateinit var connectSetPublishedRow: Pair<LinearLayout, TextView>
     private lateinit var connectCopyRow: Pair<LinearLayout, TextView>
     /** Guards against a second probe thread while one is dialling (D148). */
     private var probing = false
@@ -2657,6 +2660,19 @@ class GromActivity : Activity() {
         }
         body.addView(connectRemoteRow.first)
         body.addView(divider(palette))
+        // D150: the address an operator published for a tunnel Grom does not
+        // run. It is printed as operator-provided and never as measured; the
+        // row below sets, changes or clears it.
+        connectPublishedRow = actionRowState(getString(R.string.access_published_url), palette) {
+            copyEndpoint(EndpointKind.PUBLISHED)
+        }
+        body.addView(connectPublishedRow.first)
+        body.addView(divider(palette))
+        connectSetPublishedRow = actionRowState(getString(R.string.access_set_published), palette) {
+            showPublishedUrlDialog()
+        }
+        body.addView(connectSetPublishedRow.first)
+        body.addView(divider(palette))
         connectCopyRow = actionRowState(getString(R.string.access_copy_url), palette) {
             copyConnectUrl()
         }
@@ -2940,6 +2956,10 @@ class GromActivity : Activity() {
                 card.url ?: getString(R.string.ui_dash)
             )
             ConnectState.PUBLIC -> getString(R.string.access_connect_all, card.port)
+            ConnectState.PUBLISHED -> getString(
+                R.string.access_connect_published,
+                card.url ?: getString(R.string.ui_dash)
+            )
         }
         connectAddress.setTextColor(
             if (card.state == ConnectState.ERROR) palette.negative else palette.onSurface
@@ -2971,13 +2991,23 @@ class GromActivity : Activity() {
             card.endpoint(EndpointKind.REMOTE),
             getString(R.string.access_url_none_remote)
         )
+        renderEndpointRow(
+            connectPublishedRow,
+            card.endpoint(EndpointKind.PUBLISHED),
+            getString(R.string.access_url_none_published)
+        )
+        connectSetPublishedRow.second.text = card.publishedUrl
+            ?: getString(R.string.access_published_none)
+        connectSetPublishedRow.second.setTextColor(
+            if (card.publishedUrl == null) palette.muted else palette.onSurface
+        )
         connectCopyRow.first.isEnabled = card.copyable
         connectCopyRow.first.alpha = if (card.copyable) 1f else 0.5f
         connectCopyRow.second.text = card.url ?: getString(R.string.ui_dash)
         connectCopyRow.second.setTextColor(
             if (card.copyable) palette.onSurface else palette.muted
         )
-        val canProbe = card.endpoints.isNotEmpty()
+        val canProbe = card.endpoints.any { it.kind != EndpointKind.PUBLISHED }
         connectProbeRow.first.isEnabled = canProbe
         connectProbeRow.first.alpha = if (canProbe) 1f else 0.5f
         // "Measured" is claimed only when an answer exists for a road on screen;
@@ -3008,6 +3038,16 @@ class GromActivity : Activity() {
             value.setTextColor(palette.muted)
             view.isEnabled = false
             view.alpha = 0.5f
+            return
+        }
+        // D150: the published address is the one road that is never measured.
+        // Saying "not checked" would imply a probe could answer; the row says
+        // where the value came from instead.
+        if (endpoint.kind == EndpointKind.PUBLISHED) {
+            value.text = getString(R.string.access_published_row, endpoint.url)
+            value.setTextColor(palette.onSurface)
+            view.isEnabled = true
+            view.alpha = 1f
             return
         }
         val answer = when (endpoint.reachable) {
@@ -3185,6 +3225,48 @@ class GromActivity : Activity() {
             }
             .setNegativeButton(R.string.dialog_cancel, null)
             .show()
+    }
+
+    /**
+     * Sets, changes or clears the public address the operator published (D150).
+     *
+     * The value is checked by the engine's own rule before it is written, so a
+     * refused address never reaches the file and the dialog stays open with what
+     * was typed. Saving goes through the ordinary configuration path, so the new
+     * value is applied **in place**: editing this address never rebinds the
+     * listener and never drops a session.
+     */
+    private fun showPublishedUrlDialog() {
+        val input = EditText(this).apply {
+            setText(superConfig.operatorUrl.orEmpty())
+            hint = getString(R.string.dialog_published_example)
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_published_title)
+            .setMessage(R.string.dialog_published_explain)
+            .setView(input)
+            .setPositiveButton(R.string.dialog_save, null)
+            .setNeutralButton(R.string.dialog_clear) { _, _ ->
+                persistSuperConfig(superConfig.copy(operatorUrl = null))
+            }
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val text = input.text.toString()
+                OperatorPublicUrl.problem(text)?.let { problem ->
+                    toast(getString(R.string.dialog_published_invalid, problem))
+                    return@setOnClickListener
+                }
+                persistSuperConfig(
+                    superConfig.copy(operatorUrl = OperatorPublicUrl.normalize(text))
+                )
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
     }
 
     private fun showKeysDialog() {

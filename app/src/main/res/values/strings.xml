@@ -126,6 +126,16 @@
     <string name="access_url_none_local">Not available on this bind</string>
     <string name="access_url_none_lan">Not reachable from another device on this bind</string>
     <string name="access_url_none_remote">No tunnel is live</string>
+    <string name="access_published_url">Published URL \u2014 your tunnel</string>
+    <string name="access_set_published">Set published address</string>
+    <string name="access_published_none">not set</string>
+    <string name="access_published_row">%1$s \u00b7 provided by you, not measured</string>
+    <string name="access_connect_published">Clients anywhere use %1$s \u2014 the address you published. Grom does not check it from this phone.</string>
+    <string name="access_url_none_published">No published address \u2014 set one below</string>
+    <string name="dialog_published_title">Published address</string>
+    <string name="dialog_published_explain">The https address clients outside this network should use, for a tunnel you run elsewhere. Grom shows it and never checks it from the phone: a phone reaching its own public address proves nothing about the server.</string>
+    <string name="dialog_published_example">https://grom.example.com</string>
+    <string name="dialog_published_invalid">Not saved: %1$s</string>
     <string name="toast_url_copied">Server URL copied</string>
     <string name="toast_url_unavailable">No server URL to copy: the local API is not reachable</string>
     <string name="dialog_bearer_title">App API keys</string>
@@ -431,7 +441,7 @@
     <string name="guide_alerts_get">One fixed sentence per event \u2014 never a password, an address or an amount. If the phone is off, nothing is sent, because the phone is the one sending.</string>
     <string name="guide_access_what">Decides who may reach the local API \u2014 nobody, this phone only, this Wi-Fi, or every network the phone has \u2014 and shows the exact URL, header and key an app uses.</string>
     <string name="guide_access_when">When another app has to reach the server: one on this phone, one on your Wi-Fi, or one on the internet through a tunnel.</string>
-    <string name="guide_access_get">One URL you can copy, the Bearer header an app sends, the scopes its key carries, and a curl line to test it. Each key gets a name you choose and only the permissions you tick, and can be revoked alone. The API refuses to switch on without a credential and warns when it is reachable from every network.</string>
+    <string name="guide_access_get">One URL you can copy, the Bearer header an app sends, the scopes its key carries, and a curl line to test it. A tunnel Grom runs prints its address; one you run elsewhere is typed in and shown as yours, never as checked. Keys get a name, the permissions you tick and a single-key revoke.</string>
     <string name="guide_runtime_what">The engine room: whether the JavaScript runtime that runs small programs is installed, whether the helper running it is up, how often it restarted, and whether the server comes back after a reboot.</string>
     <string name="guide_runtime_when">When the server claims to run but requests do not work, or when you want it back after a restart without opening the app.</string>
     <string name="guide_runtime_get">The measured state and the last error in plain words, plus a restart button, a way to unlock it after repeated crashes, and a way to replace the access key clients use.</string>

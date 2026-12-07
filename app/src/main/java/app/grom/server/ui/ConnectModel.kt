@@ -26,6 +26,12 @@ import java.util.Locale
  *  * **LAN** — this phone's address on the local network;
  *  * **remote** — the tunnel's HTTPS address, when one is live.
  *
+ * A fourth road is added by the operator (D150): the public `https` address they
+ * published for this phone, for a tunnel Grom does not run and therefore cannot
+ * read. It is never measured — a phone probing its own public address leaves
+ * through the carrier and comes back (D148) — and the card prints it as
+ * operator-provided, never as a green lamp.
+ *
  * A socket bound to one specific address answers **only** on that address, so a
  * loopback bind has no LAN URL; a wildcard bind answers on both, so it has a
  * local URL and, when the device's LAN address was measured, a LAN one.
@@ -50,11 +56,14 @@ enum class ConnectState {
     PUBLIC,
 
     /** Reachable through a live public tunnel, which supplies the URL. */
-    TUNNEL
+    TUNNEL,
+
+    /** The operator published an address; Grom prints it and cannot measure it. */
+    PUBLISHED
 }
 
 /** Which road to the server an endpoint is. */
-enum class EndpointKind { LOCAL, LAN, REMOTE }
+enum class EndpointKind { LOCAL, LAN, REMOTE, PUBLISHED }
 
 /**
  * One URL that a client can configure, with what was *measured* about it.
@@ -63,6 +72,9 @@ enum class EndpointKind { LOCAL, LAN, REMOTE }
  * server answered, `false` it did not, `null` nobody asked yet (or the address
  * changed since the measurement, in which case the old answer is not about this
  * URL and is dropped).
+ *
+ * A [EndpointKind.PUBLISHED] endpoint is always `null`: the operator's published
+ * address is never probed (D150, D148), and the card's own words say so.
  */
 data class Endpoint(
     val kind: EndpointKind,
@@ -82,8 +94,12 @@ data class Endpoint(
  * One projection of a status document, ready to render.
  *
  * [url] is the primary base a client configures — the widest road that exists:
- * remote, then LAN, then local. [endpoints] is the full list, so the screen can
- * offer all three with their own Copy action and their own measured state.
+ * the operator's published address, then the live tunnel, then LAN, then local.
+ * The published address leads because it is the address the operator chose for
+ * clients and the only one that survives a tunnel that Grom does not run; it is
+ * also the only road printed as unmeasured. [endpoints] is the full list, so the
+ * screen can offer every road with its own Copy action and its own measured
+ * state.
  */
 data class ConnectCard(
     val state: ConnectState,
@@ -118,6 +134,9 @@ data class ConnectCard(
 
     /** The tunnel road, when one is live. */
     val remoteUrl: String? get() = endpoint(EndpointKind.REMOTE)?.url
+
+    /** The address the operator published, when one is set (D150). */
+    val publishedUrl: String? get() = endpoint(EndpointKind.PUBLISHED)?.url
 
     /** True when at least one road carries a measured answer. */
     val hasMeasuredAnswer: Boolean get() = endpoints.any { it.measured }
@@ -157,7 +176,9 @@ object ConnectModel {
      * Builds the card from the two documents the screen already has: the
      * `super` block of `/v1/status`, and the top-level `publicUrl` of
      * `/v1/ssh/status` (the address is offered only when exactly one tunnel is
-     * live).
+     * live). The operator's published address travels inside the `super` block
+     * as `operatorUrl = {url, source, measured}`, so this model never reads the
+     * configuration file itself (D150).
      *
      * [appKeyScopes] is one scope-name list per **enabled** key; `null` means
      * the stored list could not be decoded. Passing the stored records rather
@@ -189,11 +210,19 @@ object ConnectModel {
         val stale = superBlock["stale"] == true
         val bind = (superBlock["bind"] as? String)?.uppercase(Locale.ROOT)
         val address = (superBlock["address"] as? String)?.trim()
+        // The operator's published address (D150). The status names its source,
+        // and the card keeps it only while that source is the operator: a value
+        // published as something else is not this card's to print.
+        val operator = superBlock["operatorUrl"] as? Map<*, *>
+        val published = publishedUrl(
+            operator?.takeIf { (it["source"] as? String) == "operator" }?.get("url") as? String
+        )
 
         val state = when {
             error != null -> ConnectState.ERROR
             !enabled || !running -> ConnectState.OFF
             stale -> ConnectState.STALE
+            published != null -> ConnectState.PUBLISHED
             tunnelUrl(publicUrl) != null -> ConnectState.TUNNEL
             bind == "LAN" -> ConnectState.LAN
             bind == "PUBLIC" -> ConnectState.PUBLIC
@@ -206,8 +235,9 @@ object ConnectModel {
             return base.copy(state = state)
         }
 
-        // Everything below is measured: the plane is live and the address it
-        // bound is still on the device.
+        // The plane is live and the address it bound is still on the device. The
+        // local and LAN roads below are measured; the operator's published road
+        // is the one this process cannot check, and it says so.
         val remote = tunnelUrl(publicUrl)
         val local = when (bind) {
             "LOOPBACK" -> localUrl(address)
@@ -224,6 +254,9 @@ object ConnectModel {
 
         val probed = ProbeReading.read(superBlock["probe"] as? Map<*, *>)
         val endpoints = listOfNotNull(
+            // The operator's address leads: it is the one a client is meant to
+            // hold, and the row beside it says it was not measured here.
+            published?.let { Endpoint(EndpointKind.PUBLISHED, it) },
             remote?.let { endpointWith(EndpointKind.REMOTE, it, probed.at("remote", it)) },
             lan?.let { endpointWith(EndpointKind.LAN, it, probed.at("lan", it)) },
             local?.let { endpointWith(EndpointKind.LOCAL, it, probed.at("local", it)) }
@@ -260,6 +293,19 @@ object ConnectModel {
         val authority = rest.trimEnd('/')
         if (authority.isEmpty() || authority.startsWith(":") || authority.contains('/')) return null
         return scheme + authority
+    }
+
+    /**
+     * The operator's published address: a base URL that must be `https` (D150).
+     *
+     * `http` is refused even though [tunnelUrl] accepts it. A tunnel's plain
+     * `http` is only ever a loopback or LAN road, while a published address is
+     * reached across the internet, where an app key in clear text is readable on
+     * the path.
+     */
+    fun publishedUrl(raw: String?): String? {
+        val base = tunnelUrl(raw) ?: return null
+        return if (base.startsWith(HTTPS_SCHEME)) base else null
     }
 
     /**

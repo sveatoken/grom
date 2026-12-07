@@ -31,7 +31,8 @@ class SuperServerConfigTest {
         ack: Boolean = false,
         npub: String? = null,
         relays: List<String> = emptyList(),
-        bridge: RemoteBridgeHint? = null
+        bridge: RemoteBridgeHint? = null,
+        operatorUrl: String? = null
     ) = SuperServerConfig(
         enabled = enabled,
         bind = bind,
@@ -43,7 +44,8 @@ class SuperServerConfigTest {
         acknowledgePublicBind = ack,
         npub = npub,
         relays = relays,
-        remoteBridge = bridge
+        remoteBridge = bridge,
+        operatorUrl = operatorUrl
     )
 
     private fun invalidCode(check: ConfigCheck): String =
@@ -258,6 +260,50 @@ class SuperServerConfigTest {
                 base.copy(lightning = LightningSettings(LightningKind.LNBITS, "https://x.example"))
             )
         )
+    }
+
+    @Test
+    fun aPublishedAddressIsValidatedAndSurvivesTheJsonRoundTrip() {
+        assertEquals(ConfigCheck.Ok, config(operatorUrl = "https://grom.example.com").validate(47_001))
+        assertEquals(
+            "BAD_OPERATOR_URL",
+            invalidCode(config(operatorUrl = "http://grom.example.com").validate(47_001))
+        )
+        assertEquals(
+            "BAD_OPERATOR_URL",
+            invalidCode(config(operatorUrl = "https://127.0.0.1").validate(47_001))
+        )
+
+        val original = config(operatorUrl = "https://grom.example.com")
+        val decoded = SuperServerConfig.fromJson(original.toJson())!!
+        assertEquals("https://grom.example.com", decoded.operatorUrl)
+        assertEquals(original, decoded)
+    }
+
+    @Test
+    fun aPublishedAddressIsRefusedEvenWhileThePlaneIsOff() {
+        // It is a stored document value, not listener policy: a hand-edited file
+        // must not quietly keep an address no client could ever use (D150).
+        assertEquals(
+            "BAD_OPERATOR_URL",
+            invalidCode(config(enabled = false, operatorUrl = "https://localhost").validate(47_001))
+        )
+    }
+
+    @Test
+    fun aMalformedPublishedAddressIsKeptSoValidationCanReportIt() {
+        val decoded = SuperServerConfig.fromJson(
+            """{"enabled":false,"operatorUrl":"http://plain.example"}"""
+        )!!
+        assertEquals("http://plain.example", decoded.operatorUrl)
+        assertEquals("BAD_OPERATOR_URL", invalidCode(decoded.validate(47_001)))
+    }
+
+    @Test
+    fun editingThePublishedAddressNeverRebinds() {
+        val base = config()
+        assertTrue(base.sameRuntimePolicy(base.copy(operatorUrl = "https://grom.example.com")))
+        assertTrue(base.sameRuntimePolicy(base.copy(operatorUrl = null)))
     }
 
     @Test

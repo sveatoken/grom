@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package app.grom.server.superserver
 
+import app.grom.server.superserver.net.OperatorPublicUrl
 import app.grom.server.superserver.nostr.Nip19
 import app.grom.server.superserver.nostr.RelayUrl
 
@@ -32,6 +33,18 @@ object SuperStatusDocument {
                     "description" to it.description.trim()
                 )
             },
+        // The published address is the one thing on this device that cannot be
+        // measured: a phone probing its own public URL leaves through the
+        // carrier and comes back, so a failure there says nothing about the
+        // server (D148). It is therefore published with its source and with
+        // `measured = false`, and no reader may turn it into a green lamp
+        // (D150). Only the normalised value is published; a value that does not
+        // pass the rule is null here, and `validate` refuses it at start.
+        "operatorUrl" to linkedMapOf(
+            "url" to OperatorPublicUrl.normalize(config.operatorUrl),
+            "source" to "operator",
+            "measured" to false
+        ),
         "lightningHealth" to linkedMapOf(
             "configured" to (lightning["configured"] == true),
             "backend" to (lightning["backend"] as? String),

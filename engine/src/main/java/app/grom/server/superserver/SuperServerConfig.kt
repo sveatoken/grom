@@ -9,6 +9,7 @@ import app.grom.server.http.HttpParser
 import app.grom.server.http.Json
 import app.grom.server.http.JsonParser
 import app.grom.server.superserver.auth.Ed25519
+import app.grom.server.superserver.net.OperatorPublicUrl
 import app.grom.server.superserver.nostr.Nip19
 import app.grom.server.superserver.nostr.RelayUrl
 import app.grom.server.superserver.nostr.RemoteBridgeHint
@@ -221,7 +222,17 @@ data class SuperServerConfig(
      */
     val npub: String? = null,
     val relays: List<String> = emptyList(),
-    val remoteBridge: RemoteBridgeHint? = null
+    val remoteBridge: RemoteBridgeHint? = null,
+    /**
+     * The public `https` address the operator published for this phone (D150).
+     *
+     * It is a **document value**, not a listener policy: Grom neither dials it
+     * nor binds it, and changing it never rebinds (see [sameRuntimePolicy]). A
+     * tunnel Grom runs itself prints its address and Grom reads it (D137); a
+     * tunnel run elsewhere prints nothing, so the operator names the address and
+     * Grom prints it as operator-provided and unmeasured (D148).
+     */
+    val operatorUrl: String? = null
 ) {
 
     fun enabledKeys(): List<ApiKeyConfig> = keys.filter { it.enabled }
@@ -242,8 +253,8 @@ data class SuperServerConfig(
 
     /**
      * True when [other] differs only in the reference fields (npub, relays,
-     * remoteBridge). Such a change can be applied without stopping the listener,
-     * so active sessions and SSE streams survive (D54).
+     * remoteBridge, operatorUrl). Such a change can be applied without stopping
+     * the listener, so active sessions and SSE streams survive (D54).
      */
     fun sameRuntimePolicy(other: SuperServerConfig): Boolean =
         runtimePolicy() == other.runtimePolicy()
@@ -252,6 +263,7 @@ data class SuperServerConfig(
         npub = null,
         relays = emptyList(),
         remoteBridge = null,
+        operatorUrl = null,
         lightning = lightning.copy(externalNode = ExternalNodeRef())
     )
 
@@ -266,7 +278,13 @@ data class SuperServerConfig(
      * A refusal is reported in `/v1/status`; the server never "starts anyway".
      */
     fun validate(controlPort: Int): ConfigCheck {
-        // A disabled server exposes nothing, so it has nothing to refuse.
+        // The published address is a stored document value, not listener policy,
+        // so it is refused even while the plane is off: a hand-edited file must
+        // not quietly keep an address no client could ever use (D150).
+        operatorUrl?.let { raw ->
+            OperatorPublicUrl.problem(raw)?.let { return ConfigCheck.Invalid("BAD_OPERATOR_URL", it) }
+        }
+        // A disabled server exposes nothing, so it has nothing else to refuse.
         if (!enabled) return ConfigCheck.Ok
         if (port !in 1..65535) {
             return ConfigCheck.Invalid("BAD_PORT", "port must be between 1 and 65535")
@@ -473,7 +491,11 @@ data class SuperServerConfig(
             "relays" to relays,
             "remoteBridge" to remoteBridge?.let {
                 mapOf("label" to it.label, "description" to it.description)
-            }
+            },
+            // Written exactly as the operator typed it: normalisation is the
+            // status document's job, and silently rewriting the file would hide
+            // a value `validate` is supposed to refuse (D150).
+            "operatorUrl" to operatorUrl
         )
     )
 
@@ -502,7 +524,8 @@ data class SuperServerConfig(
                 maxSseClients = intOr(root["maxSseClients"], defaults.maxSseClients),
                 npub = (root["npub"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
                 relays = parseRelays(root["relays"]),
-                remoteBridge = RemoteBridgeHint.fromJson(root["remoteBridge"])
+                remoteBridge = RemoteBridgeHint.fromJson(root["remoteBridge"]),
+                operatorUrl = (root["operatorUrl"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             )
         }
 

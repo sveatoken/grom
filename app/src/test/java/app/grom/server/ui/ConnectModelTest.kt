@@ -27,7 +27,9 @@ class ConnectModelTest {
         error: String? = null,
         port: Int = 47002,
         lanAddress: String? = null,
-        probe: Map<String, Any?>? = null
+        probe: Map<String, Any?>? = null,
+        operatorUrl: String? = null,
+        operatorSource: String = "operator"
     ): Map<String, Any?> = mapOf(
         "enabled" to enabled,
         "running" to running,
@@ -37,7 +39,14 @@ class ConnectModelTest {
         "error" to error,
         "port" to port,
         "lanAddress" to lanAddress,
-        "probe" to probe
+        "probe" to probe,
+        // The shape the engine publishes (D150): the address, its source, and
+        // the fact that it was never measured.
+        "operatorUrl" to mapOf(
+            "url" to operatorUrl,
+            "source" to operatorSource,
+            "measured" to false
+        )
     )
 
     private val grantable = listOf(
@@ -54,6 +63,87 @@ class ConnectModelTest {
         assertEquals("curl -sS 'http://127.0.0.1:47002/v1/health'", card.curl)
         assertTrue(card.copyable)
         assertFalse(card.hasKey)
+    }
+
+    @Test
+    fun `a published address is offered first and never as measured`() {
+        val card = ConnectModel.build(
+            superBlock(operatorUrl = "https://grom.example.com"),
+            publicUrl = null,
+            appKeyScopes = emptyList()
+        )
+        assertEquals(ConnectState.PUBLISHED, card.state)
+        assertEquals("https://grom.example.com", card.url)
+        val row = card.endpoint(EndpointKind.PUBLISHED)!!
+        assertEquals("https://grom.example.com", row.url)
+        // The operator named it; this phone never checked it (D150, D148).
+        assertNull(row.reachable)
+        assertFalse(row.measured)
+        assertFalse(card.hasMeasuredAnswer)
+        assertEquals("curl -sS 'https://grom.example.com/v1/health'", card.curl)
+    }
+
+    @Test
+    fun `a published address leads a live tunnel and both roads stay`() {
+        val card = ConnectModel.build(
+            superBlock(operatorUrl = "https://grom.example.com"),
+            publicUrl = "https://grom-123.free.pinggy.net",
+            appKeyScopes = emptyList()
+        )
+        assertEquals(ConnectState.PUBLISHED, card.state)
+        assertEquals("https://grom.example.com", card.url)
+        // The tunnel road is still printed: the operator's address may be the
+        // stable one, but nothing hides the road that is live right now.
+        assertEquals("https://grom-123.free.pinggy.net", card.remoteUrl)
+        // published, the live tunnel, and the loopback road the bind still serves.
+        assertEquals(3, card.endpoints.size)
+        assertEquals(EndpointKind.PUBLISHED, card.endpoints.first().kind)
+    }
+
+    @Test
+    fun `an address published by something other than the operator is not printed`() {
+        val card = ConnectModel.build(
+            superBlock(operatorUrl = "https://grom.example.com", operatorSource = "tunnel"),
+            publicUrl = null,
+            appKeyScopes = emptyList()
+        )
+        assertNull(card.publishedUrl)
+        assertNull(card.endpoint(EndpointKind.PUBLISHED))
+    }
+
+    @Test
+    fun `a published address that is not https is not printed`() {
+        // The engine refuses to save one; the card refuses to print one it was
+        // handed anyway, because a client key over plain http is on the path.
+        val card = ConnectModel.build(
+            superBlock(operatorUrl = "http://grom.example.com"),
+            publicUrl = null,
+            appKeyScopes = emptyList()
+        )
+        assertNull(card.publishedUrl)
+    }
+
+    @Test
+    fun `a stopped plane drops the published address too`() {
+        val card = ConnectModel.build(
+            superBlock(running = false, operatorUrl = "https://grom.example.com"),
+            publicUrl = null,
+            appKeyScopes = emptyList()
+        )
+        assertEquals(ConnectState.OFF, card.state)
+        assertNull(card.url)
+        assertTrue(card.endpoints.isEmpty())
+    }
+
+    @Test
+    fun `a stale bind drops the published address too`() {
+        val card = ConnectModel.build(
+            superBlock(stale = true, operatorUrl = "https://grom.example.com"),
+            publicUrl = null,
+            appKeyScopes = emptyList()
+        )
+        assertEquals(ConnectState.STALE, card.state)
+        assertNull(card.url)
     }
 
     @Test

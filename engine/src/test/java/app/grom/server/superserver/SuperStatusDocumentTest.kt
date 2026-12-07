@@ -90,6 +90,30 @@ class SuperStatusDocumentTest {
     }
 
     @Test
+    fun thePublishedAddressIsLabelledAndNeverMeasured() {
+        val doc = SuperStatusDocument.build(
+            SuperServerConfig(operatorUrl = "https://GROM.example.com/"),
+            emptyMap()
+        )
+        val block = doc["operatorUrl"] as Map<*, *>
+        assertEquals("https://grom.example.com", block["url"])
+        assertEquals("operator", block["source"])
+        // The one field that keeps a reader from turning it into a green lamp.
+        assertEquals(false, block["measured"])
+    }
+
+    @Test
+    fun anUnacceptablePublishedAddressIsNotPublished() {
+        val doc = SuperStatusDocument.build(
+            SuperServerConfig(operatorUrl = "http://plain.example"),
+            emptyMap()
+        )
+        val block = doc["operatorUrl"] as Map<*, *>
+        assertNull(block["url"])
+        assertEquals(false, block["measured"])
+    }
+
+    @Test
     fun theStatusBlockCarriesNoCredentialField() {
         val encoded = Json.encode(SuperStatusDocument.build(config, emptyMap()))
         assertFalse(encoded.contains("passwordHash"))
