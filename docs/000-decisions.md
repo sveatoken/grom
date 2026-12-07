@@ -4075,3 +4075,77 @@ old invocation and the old assertion that pinned it.
 with the fix executes them and passes. This is the second time the gate has been
 the thing that lied; the difference is that the evidence is now timestamped by
 Gradle and checked, rather than asserted in a comment.
+
+## D150 — A published address is the operator's to name, and it is never a lamp
+
+**Status:** implemented and measured on the JVM; **not measured on a phone**.
+
+**The problem.** Grom can print the address of a tunnel *it* runs, because the
+SSH edge's banner carries it and the parser reads it (D137). It cannot print the
+address of a tunnel the operator runs somewhere else — `cloudflared` with a
+named tunnel, a paid Pinggy domain, Caddy on a VPS, Tailscale Funnel. Nothing
+in that path talks to Grom, so the only source of the address is the operator.
+Until this change, the card offered local, LAN and (Grom-run) tunnel roads and
+nothing else, so a stable public URL had nowhere to live: the operator kept it
+in their head or in a note, and *Copy API base URL* could not produce it.
+
+**What was rejected, and why it was measured, not assumed.**
+
+- **Bundling `cloudflared`.** The `2026.12.0` `cloudflared-linux-arm64` release
+  asset is **37,846,263 B** (confirmed against the GitHub release API while
+  writing this record; `gzip -9` of the binary measured 18,358,255 B, and the
+  `.deb` asset is 18,360,284 B) and it must live in the APK's
+  `nativeLibraryDir`, because Android 10+ refuses to `exec` a file the app
+  wrote itself (D34). The `grom-server29.apk` is 39.7 MB, so the download would
+  grow by ~45 % for everyone, for a feature that needs a Cloudflare account and
+  a domain in its zone. It would also add a pinned binary to the release
+  pipeline — the class of pin that broke `v0.36.0` (D140) — and, because the
+  ingress mapping lives in Cloudflare's dashboard, the operator could point the
+  hostname at the control plane (`127.0.0.1:47001`) and Grom could neither
+  prevent nor notice it. That is a loss of the bind invariant (D5), not a
+  detail.
+- **Bundling Tailscale and letting its userspace proxy map the tailnet.** In
+  userspace mode `tailscaled` forwards `<tailnet-IP>:port` to
+  `127.0.0.1:<port>` for **every** port, which would publish the control plane
+  on 47001 and replace the bind policy with tailnet ACLs.
+- **Pre-filling a vendor host.** It contradicts D137, where the tunnel host is
+  configuration, and it silently locks the operator in.
+
+Both tools are permissively licensed (cloudflared Apache-2.0, Tailscale BSD-3),
+so this is not a licence judgement — it is a size and architecture judgement.
+
+**The decision.** The operator may enter one public `https` base URL. Grom
+stores it, prints it, copies it and publishes it in the status and in *Copy
+config*, and **never measures it**: a phone that dials its own public address
+leaves through the carrier and comes back, so a failure would say nothing about
+the server (D148). Every surface that prints it labels it as operator-provided.
+
+**The rules.**
+
+1. **`https` only.** Plain `http` would put an app key on the wire. A non-https
+   value is refused with `BAD_OPERATOR_URL`, in the dialog *and* at start.
+2. **A base URL**, with no path, query, fragment or credentials — the same rule
+   a client's configured base URL already obeys (S6-R002).
+3. **Not this phone.** `localhost`, `0.0.0.0` and `127.0.0.0/8` are refused: a
+   published address that points at the device's own loopback is a typo.
+4. **Never measured.** Status publishes `operatorUrl = {url, source:
+   "operator", measured: false}`; the card prints *provided by you, not
+   measured*; `Check reachability` is not offered when the only road is the
+   published one, because the engine can only dial local/LAN.
+5. **No rebind.** It is a reference value, so editing it is applied in place
+   and never drops a session — the same treatment `npub`, `relays` and
+   `remoteBridge` get (D54).
+6. **Refused even while the plane is off.** It is a stored document value, not
+   listener policy; a hand-edited file must not keep an address no client could
+   use.
+7. **The published road leads the card.** It is the address the operator chose
+   for clients and the only one that survives a tunnel Grom does not run. The
+   live tunnel road is still printed beside it, so nothing is hidden.
+
+**Enforced by:** `superserver/net/OperatorPublicUrl.kt` (the rule),
+`SuperServerConfig.operatorUrl` (storage, `BAD_OPERATOR_URL`, no-rebind),
+`SuperStatusDocument` (`source`/`measured`), `ConfigExport.dataPlane.publicUrl`,
+`ui/ConnectModel.kt` (`EndpointKind.PUBLISHED`, always unmeasured),
+`GromActivity.showPublishedUrlDialog()` (the one writer), policy **#178–#181**,
+`OperatorPublicUrlTest`, `SuperServerConfigTest`, `SuperStatusDocumentTest`,
+`ConfigExportTest`, `ConnectModelTest`.

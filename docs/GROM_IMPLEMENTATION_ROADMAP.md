@@ -48,6 +48,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1AJ — a candidate can be fetched over HTTPS, and the transport's rules are its own** | **done** | `apps/source/HttpSource.kt` (new, pure Kotlin) is the second producer of the staging tree: one operator URL, **HTTPS only** (`http://` is refused before a socket is opened), **no redirect** (a `3xx` is a refusal, not a second host), and a **cap on the download** checked against the declared length first and against the bytes actually read second; the body is then handed to the same `LocalSource.stage`, so the archive checks are not re-implemented. A read failure keeps a transport code (`STAGE_HTTP_FAILED`/`STAGE_HTTP_TOO_LARGE`) instead of becoming `STAGE_UNREADABLE`; the URL is never stored or logged, only its host is a label. `AndroidAppManager.stageUrl()` takes the same `deployLock`; `POST /grom/v1/apps/stage-url` is loopback-only and API 15 adds `appsStageUrlJson`; *Hosted apps → Install from URL* is the screen. No new dependency. D146, S4-R063, S5-R077 |
 | **1AK — the phone can roll back and measure, from the same documents the routes publish** | **done** | `ui/ReleaseModel.kt` (new, pure Kotlin) is the only place that decides the three screen rules: a rollback is offered only when the server reports a `previous` release, a staged candidate is not drawn as a release (it is not one until a deploy promotes it), and a gate outcome is read from the measured answer — an unknown word is unknown, never "passed". The hosted program's dialog gains *Releases* and *Check health now*, and the Releases dialog offers *Roll back to previous* only when the server reports a previous release, naming both versions in the confirmation. API 15 adds `appsRollbackJson` and `appsGateJson`, `requireSameSigner()` methods onto the same engine methods the loopback routes run. No new route, no data-plane path. D147, S4-R064, S5-R078 |
 | **1AL — an address is shown with the answer behind it, and the three roads are named apart** | **done** | `superserver/net/ReachProbe.kt` (new, pure Kotlin + one socket) measures one base URL: `GET /v1/health` over plain HTTP, no credential, a connect timeout, a read timeout and a one-line cap, with stable codes for a refusal, a timeout, an unroutable host and an unreadable reply, and only a `200` status line is `up`. What is dialled follows the bind (loopback for `LOOPBACK`, the bound LAN address for `LAN`, and loopback plus the measured LAN address for `PUBLIC`); an `https` tunnel address is `unknown`, because a phone cannot honestly probe its own public URL. `SuperServerHost` publishes `lanAddress`, `connections`/`maxConnections` and the last timestamped `probe`, and discards it when the listener is rebuilt; API 16 adds `superProbeJson`, which records the answer for status. `ui/ConnectModel.kt` yields up to three `Endpoint`s — local, LAN, remote — each with its own measured state and its own Copy, while the primary `url` stays the widest road. The dashboard's *Now serving* strip gains a `clients` row. The Homedroid survey is recorded in `docs/HOMEDROID.md` as behaviour only, with the GPL boundary stated. No new route, no new dependency. D148, S4-R065, S5-R079 |
+| **1AM — a published address the operator names, and a lamp that is never lit** | **done** | `superserver/net/OperatorPublicUrl.kt` (new, pure Kotlin) is the rule for one value: an `https` **base** URL with a host and an optional port, no path, query, fragment or credentials, and not a loopback host (`localhost`, `0.0.0.0`, `127.0.0.0/8`). `SuperServerConfig.operatorUrl` stores it (refused as `BAD_OPERATOR_URL`, even while the plane is off, because it is a document value and not listener policy) and `runtimePolicy()` nulls it, so editing it is applied **in place** and never drops a session. `SuperStatusDocument` publishes `operatorUrl = {url, source: "operator", measured: false}` and `ConfigExport.dataPlane` carries `publicUrl` + `publicUrlSource`; the value is **never** handed to `ReachProbe`. `ui/ConnectModel.kt` gains `EndpointKind.PUBLISHED`: it leads the card (it is the address the operator chose for clients and the only one that survives a tunnel Grom does not run), it is always `reachable = null`, and the live tunnel road is printed beside it. *Public access → Set published address* is the only writer, validated by the same engine rule. Nothing is bundled: no binary, no account, no new dependency, no route, no Binder method (`API_VERSION` stays 16). D150, S5-R080 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
 | **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the fourteen `/grom/v1/apps/*` control routes, Binder API 15, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB, the candidate sources are 1AH/1AJ, and 1AK adds rollback and the gate to the phone. Still missing: dependency installation, the **directory** source (the last half of T-12), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -55,7 +56,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.42.0` (versionCode 44). **Phase 1AJ** (a deploy candidate
+Current version: `0.43.0` (versionCode 45). **Phase 1AJ** (a deploy candidate
 fetched over HTTPS, T-13, D146) and **phase 1AK** (rollback and the health gate
 on the phone, API 15, D147) are released as `v0.41.0` and are described in §22
 and §23. 1AJ adds one loopback route and no dependency; 1AK adds two Binder
@@ -68,10 +69,15 @@ roads — is released as `v0.42.0`. It adds one Binder method (API 16) and no
 route, and it is described in §24. The gate-cache defect found while verifying
 it is §25 (D149).
 
+**Phase 1AM (D150)** — the public address an operator publishes for a tunnel
+Grom does not run — is released as `v0.43.0`. It adds no route and no Binder
+method (`GromClient.API_VERSION` stays 16), and it is described in §26. The
+`cloudflared`/Tailscale comparison that led to it is §26.1.
+
 **Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD, 1AE, 1AF, 1AG, 1AH,
-1AI, 1AJ, 1AK and 1AL are released as `v0.33.0`, `v0.34.0`, `v0.35.0`,
-`v0.36.0`, `v0.37.0`, `v0.38.0`, `v0.39.0`, `v0.40.0`, `v0.41.0` and
-`v0.42.0`.** They are described in §13–§24.
+1AI, 1AJ, 1AK, 1AL and 1AM are released as `v0.33.0`, `v0.34.0`, `v0.35.0`,
+`v0.36.0`, `v0.37.0`, `v0.38.0`, `v0.39.0`, `v0.40.0`, `v0.41.0`, `v0.42.0`
+and `v0.43.0`.** They are described in §13–§26.
 "Done" on a row means the code and its JVM tests are in the tagged tree and the
 release workflow built and published both APKs — not that anything was measured
 on a physical phone (B2). For 1AC specifically, the live edge was exercised from
@@ -82,10 +88,10 @@ the host key and a request carried end to end through the tunnel were measured
 and everything on a physical device were not measured.
 
 **The next concrete action**, in order, is: (1) a **B2 run on a physical phone**
-with the `v0.42.0` APK, because six releases of behaviour (the tunnel, the
-connect card, app keys, staging, releases, the measured roads) are still
-unmeasured on glass; then (2) the **directory source (the last half of
-T-12)**.
+with the `v0.43.0` APK, because seven releases of behaviour (the tunnel, the
+connect card, app keys, staging, releases, the measured roads and the published
+address) are still unmeasured on glass; then (2) the **directory source (the
+last half of T-12)**.
 The ZIP half landed as 1AH, the way an operator **hands** Grom the archive
 landed as 1AI (`ACTION_GET_CONTENT` → `appsStageJson` → the same `LocalSource`),
 and the network road landed as 1AJ (`appsStageUrlJson` → `HttpSource` →
@@ -2012,3 +2018,76 @@ setting, and rejects the broken CI invocation.
 `sdk: 5 result(s) are from an earlier execution (oldest 06:07:46)` and
 `examples/connect: 2 result(s) … (oldest 06:11:05)`, exit 1. The final gate run
 below uses the fixed invocation and its results are timestamped by this run.
+
+---
+
+## 26. A published address is the operator's, and it is never a lamp (D150, 1AM)
+
+Implemented after `v0.42.0`; released as `v0.43.0`. The question was whether
+Grom should bundle a tunnel client to get a **stable** public address without a
+VPS. The answer was no, and the reason is measurable rather than aesthetic.
+
+### 26.1 What the two candidates would cost
+
+| | `cloudflared` (token) | Tailscale (userspace) |
+|---|---|---|
+| binary | **37,846,263 B** for linux-arm64 `2026.12.0`; `gzip -9` **18,358,255 B** | `tailscaled` plus a patched build |
+| where it must live | `nativeLibraryDir` — Android 10+ refuses to `exec` a file the app wrote (D34) | same |
+| effect on the APK | `grom-server29.apk` is 39.7 MB → about **57 MB (+45 %)** for everyone | +20–30 MB |
+| account / domain | Cloudflare account **and** a domain in its zone | Tailscale account |
+| the address | **not readable by Grom**: the ingress lives in Cloudflare's dashboard | readable from `tailscaled`'s LocalAPI |
+| the invariant it breaks | the operator can map the hostname to `127.0.0.1:47001`, the control plane, and Grom can neither prevent nor notice it | userspace mode maps **every** loopback port into the tailnet, replacing the bind policy (D5) with ACLs |
+| what it adds to the release pipeline | a pinned binary + digest, the pin class that broke `v0.36.0` (D140) | a patched source build |
+
+Both tools are permissively licensed (cloudflared Apache-2.0, Tailscale BSD-3),
+so nothing here is a licence objection.
+
+### 26.2 The decision
+
+The operator may type **one public `https` base URL**. Grom stores it, prints it,
+copies it and publishes it in `status` and in *Copy config* — and never measures
+it. That covers a `cloudflared` the operator runs elsewhere, a paid Pinggy
+domain, Caddy on a VPS and Tailscale Funnel with one field and no bundled byte.
+
+| The piece | File | What it is |
+|---|---|---|
+| The rule | `superserver/net/OperatorPublicUrl.kt` (new) | `https` base URL, optional port, no path/query/fragment/credentials, not a loopback host |
+| The storage | `SuperServerConfig.operatorUrl` | `BAD_OPERATOR_URL` (even while disabled), written as typed, nulled in `runtimePolicy()` so an edit never rebinds |
+| The status | `operatorUrl = {url, source: "operator", measured: false}` | the two labels are what keep it from becoming a green lamp |
+| The export | `ConfigExport.dataPlane.publicUrl` + `publicUrlSource` | it is public by construction and the bridge points clients at it |
+| The card | `EndpointKind.PUBLISHED` in `ui/ConnectModel.kt` | leads the card, always `reachable = null`; the tunnel road stays beside it |
+| The writer | `GromActivity.showPublishedUrlDialog()` | the only place the value is typed, checked by the engine rule before it is saved |
+
+### 26.3 The rules
+
+1. **`https` only** — a plain `http` published address would put an app key on
+   the wire.
+2. **A base URL** — no path, query, fragment or credentials.
+3. **Not this phone** — `localhost`, `0.0.0.0` and `127.0.0.0/8` are typos.
+4. **Never measured** — no probe is run against it, `Check reachability` is not
+   offered when it is the only road, and the screen says *provided by you, not
+   measured*.
+5. **No rebind** — it is a reference value, applied in place (S5-R041).
+6. **The published road leads** — it is the address the operator chose for
+   clients and the only one that survives a tunnel Grom does not run.
+
+### 26.4 Proven here
+
+`OperatorPublicUrlTest` **11** cases (the accepted shapes, blank, plain `http`,
+a non-URL, path/query/fragment/credentials, the loopback family, the port
+bounds, invalid names, the IPv4 range, IPv6 and the length cap);
+`SuperServerConfigTest` **+4** (validation and round trip, refused while
+disabled, a malformed value kept so validation can name it, no rebind);
+`SuperStatusDocumentTest` **+2**; `ConfigExportTest` **+1**; `ConnectModelTest`
+**+6** (published first and unmeasured, leading a live tunnel, a foreign source
+ignored, a non-https value ignored, a stopped plane and a stale bind dropping
+it). Policy **#178–#181**.
+
+### 26.5 Not proven, and deliberately not done
+
+1. **No physical phone** — the dialog, the row, Copy and the focus/keyboard
+   behaviour are unmeasured (B2).
+2. **No tunnel was started.** Nothing here dials the address; the claim is only
+   that Grom prints what the operator named, labelled as theirs.
+3. **No bundling** — no `cloudflared`, no Tailscale, no new dependency, no new
+   route, no Binder method.

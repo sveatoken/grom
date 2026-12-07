@@ -76,7 +76,8 @@ file falls back to the safe defaults and the reason appears in
   "maxSseClients": 4,
   "npub": null,
   "relays": [],
-  "remoteBridge": null
+  "remoteBridge": null,
+  "operatorUrl": null
 }
 ```
 
@@ -113,6 +114,13 @@ Field notes:
   and 240 characters. It is a signpost for a tunnel the operator runs elsewhere
   (SSH, WireGuard, Tailscale); Grom does not start it. A value that looks like a
   private key, password, API key or bearer token is refused.
+- `operatorUrl` (D150) is the public address the operator published for a tunnel
+  Grom does not run: one `https` base URL with a host and an optional port, and
+  nothing else (no path, query, fragment or credentials). A loopback host is
+  refused. Grom stores it, prints it, copies it and publishes it, and **never
+  probes it** — a phone reaching its own public address proves nothing about the
+  server. Bad values are `BAD_OPERATOR_URL` even while the plane is disabled,
+  because this is a stored document value rather than listener policy.
 - `acknowledgePublicBind` must be `true` for `PUBLIC`; the app sets it when you
   cycle to *all interfaces*.
 - Bounds: `port` 1–65535 and different from the control port; `maxBodyBytes`
@@ -123,10 +131,10 @@ Field notes:
   status address rather than assuming the file was honoured.
 - A malformed `relay` is **not** silently dropped on load: validation reports
   `BAD_RELAY`, so a typo cannot quietly disappear from the list.
-- Changing only `npub`, `relays`, `remoteBridge` or `lightning.externalNode` is
-  applied **in place**: the listener is not restarted and active sessions/SSE
-  streams survive (D54, S5-R041). Changing anything else rebuilds the plane and
-  invalidates sessions.
+- Changing only `npub`, `relays`, `remoteBridge`, `operatorUrl` or
+  `lightning.externalNode` is applied **in place**: the listener is not restarted
+  and active sessions/SSE streams survive (D54, S5-R041). Changing anything else
+  rebuilds the plane and invalidates sessions.
 - `version` is written for future format changes and is not currently read.
 
 ## 3. curl recipes
@@ -302,9 +310,9 @@ POST
   `acknowledgePublicBind=true`. It still requires a credential. This is the
   mode to use behind a reverse proxy, not the mode to leave running.
 
-### 5.1 Which address a client uses (D148)
+### 5.1 Which address a client uses (D148, D150)
 
-A phone can have up to **three roads** to the same server, and they are not
+A phone can have up to **four roads** to the same server, and they are not
 interchangeable. *Public access* in the app prints each one separately, with its
 own Copy action:
 
@@ -313,6 +321,7 @@ own Copy action:
 | **local** | `http://127.0.0.1:<port>` | the bind is `LOOPBACK` or `PUBLIC` |
 | **LAN** | `http://<device LAN IPv4>:<port>` | the bind is `LAN` (the bound address) or `PUBLIC` (the address measured now) |
 | **remote** | the tunnel's `https://<host>` | a public-URL tunnel is live and exactly one is |
+| **published** | the `https` base URL the operator typed | the operator set one; Grom prints it and **never checks it** |
 
 A listener bound to one specific address answers **only** on that address, so a
 `LAN` bind has no loopback URL and a `LOOPBACK` bind has no LAN URL. `PUBLIC`
@@ -327,7 +336,12 @@ a request gets a reply. The status therefore also carries:
   right now, from the live accept set;
 - `probe` — the **last measured** reachability answer, or `null` when nothing
   was probed. Each entry is `{url, state, code, latencyMs, atMs}` with `state`
-  one of `up`, `down`, `unknown`.
+  one of `up`, `down`, `unknown`;
+- `operatorUrl` — `{url, source: "operator", measured: false}` for the address
+  the operator published, or `url: null` when none is set. It is never a bare
+  string: the source and the `measured` flag are what stop a reader from
+  treating it as a traffic light. It is not probed, and no probe answer is
+  attached to it.
 
 Probing is an operator action (`Check reachability`, API 16 `superProbeJson`),
 never a status read: it dials `GET /v1/health` without a credential over plain
@@ -512,6 +526,16 @@ tunnel by name. Use the app's **Copy config** action to move the sanitised
 hand-off document (npub, relays, bridge label, data-plane shape, Lightning
 health) to the VPS without ever copying a password hash, a key or a sealed
 backend credential.
+
+`operatorUrl` is the address half of the same story (D150). A tunnel Grom runs
+prints its own address and Grom reads it; a tunnel the operator runs elsewhere —
+`cloudflared` with a named tunnel, a paid Pinggy domain, Caddy on a VPS,
+Tailscale Funnel — prints nothing here, so the operator types the address once in
+*Public access → Set published address*. It appears in the card, in `status`
+under `operatorUrl` and in *Copy config* under `dataPlane.publicUrl`, always
+labelled as the operator's and never as measured. Grom does not start, supervise
+or bundle that tunnel; if it needs a binary and an account, it lives outside the
+APK.
 
 
 ## 11. Notifications in the status document

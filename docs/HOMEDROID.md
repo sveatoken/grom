@@ -71,6 +71,30 @@ an always-on advertisement is a privacy decision of its own), and the
 per-daemon process-group supervisor (Grom's `AppSupervisor` already does this for
 hosted programs).
 
+## The remote-access comparison behind D150
+
+The survey also asked whether Grom should bundle a tunnel client to get a stable
+public address without a VPS. What the reference does, as observed:
+
+- **`cloudflared`** is one `Spec` with the tunnel token in its environment and
+  `run` as argv. The ingress mapping (`hostname → http://localhost:8800`) lives
+  in Cloudflare's dashboard, so the application never knows its own public URL
+  and never prints it; the supervisor's `RUNNING` means "the process is alive",
+  not "the edge is connected".
+- **Tailscale** runs `tailscaled --tun=userspace-networking`; in that mode the
+  tailnet's `<tailnet-IP>:port` is forwarded to `127.0.0.1:<port>` for every
+  port, and `tailscale serve/funnel` publishes a dashboard port. Its address is
+  readable from the LocalAPI, which the reference does use.
+
+Grom's decision (D150) was to bundle **neither**: the measured cost is a 37.8 MB
+binary (+45 % on a 39.7 MB APK, in `nativeLibraryDir` because Android refuses to
+`exec` a file the app wrote), a pinned binary in the release pipeline, and — for
+`cloudflared` — an ingress that an operator can point at the control plane
+without Grom noticing. The useful part of both paths is the **stable address**,
+and that is one `https` base URL the operator types. Grom stores, prints,
+copies and exports it, and never measures it. See `docs/GROM_IMPLEMENTATION_ROADMAP.md`
+§26 for the measured comparison.
+
 ## The licence boundary, concretely
 
 - No file was copied or adapted; the new code is `ReachProbe` and the

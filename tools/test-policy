@@ -1210,7 +1210,7 @@ check "api 16 declares the reachability probe behind the signature gate" \
 #      was taken against (D148). A phone that changed network must not show an
 #      old "up" over a new address, and each road is copied on its own.
 check "the connect card names three roads and owns each measurement" \
-  bash -c 'P=app/src/main/java/app/grom/server/ui/ConnectModel.kt && grep -q "enum class EndpointKind { LOCAL, LAN, REMOTE }" "$P" && grep -q "fun lanUrl(" "$P" && grep -q "fun loopbackUrl(" "$P" && grep -q "if (measuredUrl.trimEnd" "$P" && grep -q "!= url.trimEnd" "$P" && ! grep -qE "import android\." "$P" && A=app/src/main/java/app/grom/server/GromActivity.kt && grep -q "copyEndpoint(EndpointKind.LOCAL)" "$A" && grep -q "copyEndpoint(EndpointKind.LAN)" "$A" && grep -q "copyEndpoint(EndpointKind.REMOTE)" "$A" && grep -q "it.superProbeJson()" "$A" && T=app/src/test/java/app/grom/server/ui/ConnectModelTest.kt && grep -q "three roads are named side by side, never one replacing another" "$T" && grep -q "a measurement of a different address is not reused" "$T"'
+  bash -c 'P=app/src/main/java/app/grom/server/ui/ConnectModel.kt && grep -q "enum class EndpointKind { LOCAL, LAN, REMOTE, PUBLISHED }" "$P" && grep -q "fun lanUrl(" "$P" && grep -q "fun loopbackUrl(" "$P" && grep -q "if (measuredUrl.trimEnd" "$P" && grep -q "!= url.trimEnd" "$P" && ! grep -qE "import android\." "$P" && A=app/src/main/java/app/grom/server/GromActivity.kt && grep -q "copyEndpoint(EndpointKind.LOCAL)" "$A" && grep -q "copyEndpoint(EndpointKind.LAN)" "$A" && grep -q "copyEndpoint(EndpointKind.REMOTE)" "$A" && grep -q "it.superProbeJson()" "$A" && T=app/src/test/java/app/grom/server/ui/ConnectModelTest.kt && grep -q "three roads are named side by side, never one replacing another" "$T" && grep -q "a measurement of a different address is not reused" "$T"'
 
 # 176. The dashboard counts clients from the live listener (D148), and the
 #      Homedroid comparison stays a comparison (GPL-3.0 reference, Apache-2.0
@@ -1233,6 +1233,35 @@ check "clients are counted, and no reference code entered the tree" \
 #      satisfy them.
 check "the test gate cannot pass on results restored from the build cache" \
   bash -c 'R=tools/run-gates && grep -q -- "--rerun --no-build-cache" "$R" && grep -q "SINCE_EPOCH=\"\$since\"" "$R" && grep -q "SINCE_EPOCH=\"\$since\" ./tools/check-test-reports" "$R" && Y=.github/workflows/ci.yml && grep -q -- "--no-build-cache" "$Y" && ! grep -q -- "--rerun --no-build-cache" "$Y" && ! grep -q "gradle --no-daemon --stacktrace --rerun" "$Y" && grep -q "rm -rf engine/build/test-results" "$Y" && grep -q "SINCE_EPOCH=\$since ./tools/check-test-reports" "$Y" && C=tools/check-test-reports && grep -q "SINCE_EPOCH" "$C" && grep -q "timestamp=" "$C" && grep -q "restored from cache\|earlier execution" "$C" && grep -q "date -u -d" "$C" && grep -q "org.gradle.caching=true" gradle.properties'
+
+# 178. The published address is the operator's, and the rule for it is pure
+#      (D150, S5-R080). It is one `https` base URL, not a loopback host: a plain
+#      `http` address would put an app key on the wire, and one that points at
+#      this phone is a typo. The file has no Android and no socket, so the rule
+#      is a JVM test.
+check "a published address is https, is a base url, and is not this phone" \
+  bash -c 'P=engine/src/main/java/app/grom/server/superserver/net/OperatorPublicUrl.kt && test -f "$P" && grep -q "const val SCHEME: String = \"https://\"" "$P" && grep -q "fun normalize(raw: String?): String?" "$P" && grep -q "fun problem(raw: String?): String?" "$P" && grep -q "a published address cannot point at this phone" "$P" && grep -q "the address must be a base URL, without a path" "$P" && ! grep -qE "import android\.|java\.net\." "$P" && T=engine/src/test/java/app/grom/server/superserver/net/OperatorPublicUrlTest.kt && grep -q "plain http is refused because it would expose an app key" "$T" && grep -q "this phone cannot be its own published address" "$T" && grep -q "a base url has no path, query, fragment or credentials" "$T"'
+
+# 179. The value is stored, refused with a stable code even while the plane is
+#      off, and it never rebinds (D150, S5-R080). It is a document value, not
+#      listener policy: a hand-edited file must not keep an address no client
+#      could use, and editing it must not invalidate a session.
+check "a published address is stored, refused, and never causes a rebind" \
+  bash -c 'C=engine/src/main/java/app/grom/server/superserver/SuperServerConfig.kt && grep -q "val operatorUrl: String? = null" "$C" && grep -q "BAD_OPERATOR_URL" "$C" && grep -q "OperatorPublicUrl.problem(raw)" "$C" && grep -q "operatorUrl = null," "$C" && grep -q "\"operatorUrl\" to operatorUrl" "$C" && grep -q "operatorUrl = (root\[\"operatorUrl\"\]" "$C" && T=engine/src/test/java/app/grom/server/superserver/SuperServerConfigTest.kt && grep -q "aPublishedAddressIsValidatedAndSurvivesTheJsonRoundTrip" "$T" && grep -q "aPublishedAddressIsRefusedEvenWhileThePlaneIsOff" "$T" && grep -q "aMalformedPublishedAddressIsKeptSoValidationCanReportIt" "$T" && grep -q "editingThePublishedAddressNeverRebinds" "$T"'
+
+# 180. The status says where the address came from and that it was never
+#      measured, and nothing ever hands it to a probe (D150, D148). A bare
+#      string in the status would let a later reader draw a green lamp over an
+#      address this phone cannot honestly check.
+check "the published address is labelled unmeasured and is never probed" \
+  bash -c 'S=engine/src/main/java/app/grom/server/superserver/SuperStatusDocument.kt && grep -q "\"operatorUrl\" to linkedMapOf(" "$S" && grep -q "\"source\" to \"operator\"" "$S" && grep -q "\"measured\" to false" "$S" && grep -q "OperatorPublicUrl.normalize(config.operatorUrl)" "$S" && ! grep -q "operatorUrl" engine/src/main/java/app/grom/server/superserver/net/ReachProbe.kt && ! grep -q "operatorUrl" engine/src/main/java/app/grom/server/superserver/SuperServerHost.kt && E=engine/src/main/java/app/grom/server/superserver/ConfigExport.kt && grep -q "\"publicUrl\" to OperatorPublicUrl.normalize(config.operatorUrl)" "$E" && grep -q "\"publicUrlSource\" to \"operator\"" "$E" && T=engine/src/test/java/app/grom/server/superserver/SuperStatusDocumentTest.kt && grep -q "thePublishedAddressIsLabelledAndNeverMeasured" "$T" && grep -q "anUnacceptablePublishedAddressIsNotPublished" "$T"'
+
+# 181. The card leads with the operator's address, offers it as its own road
+#      with its own Copy, and never claims it was measured (D150, S5-R080). The
+#      dialog is the only writer and it runs the engine's own rule before the
+#      file is touched; a refused value never reaches the store.
+check "the card prints the published address first, unmeasured, with its own copy" \
+  bash -c 'M=app/src/main/java/app/grom/server/ui/ConnectModel.kt && grep -q "enum class EndpointKind { LOCAL, LAN, REMOTE, PUBLISHED }" "$M" && grep -q "fun publishedUrl(raw: String?): String?" "$M" && grep -q "published?.let { Endpoint(EndpointKind.PUBLISHED, it) }" "$M" && grep -q "published != null -> ConnectState.PUBLISHED" "$M" && ! grep -q "probed.at(\"published\"" "$M" && ! grep -qE "import android\." "$M" && A=app/src/main/java/app/grom/server/GromActivity.kt && grep -q "copyEndpoint(EndpointKind.PUBLISHED)" "$A" && grep -q "showPublishedUrlDialog()" "$A" && grep -q "OperatorPublicUrl.problem(text)" "$A" && grep -q "superConfig.copy(operatorUrl = OperatorPublicUrl.normalize(text))" "$A" && grep -q "canProbe = card.endpoints.any { it.kind != EndpointKind.PUBLISHED }" "$A" && grep -q "access_published_row" app/src/main/res/values/strings.xml && T=app/src/test/java/app/grom/server/ui/ConnectModelTest.kt && grep -q "a published address is offered first and never as measured" "$T" && grep -q "a published address leads a live tunnel and both roads stay" "$T" && grep -q "a stopped plane drops the published address too" "$T"'
 
 echo
 TOTAL=$((PASS + FAIL))

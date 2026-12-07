@@ -928,3 +928,36 @@ printed URL gets a reply.
 - A measurement MUST be attached only to the exact URL that was probed. A
   measurement of an address the phone no longer has MUST NOT be shown against
   the address now on screen.
+
+### S5-R080 — a published address is the operator's, and it is printed as unmeasured (D150)
+
+A tunnel Grom runs prints its own address (S5-R070). A tunnel the operator runs
+elsewhere prints nothing to this process, so the published address is a value the
+operator supplies. It MUST NOT be inferred, guessed or pre-filled with a vendor
+host.
+
+- The value MUST be one `https` base URL: a non-empty host, an optional port
+  1–65535, no path, no query, no fragment and no userinfo. A plain `http` value
+  MUST be refused, because an app key sent over it is on the wire. The refusal
+  code MUST be `BAD_OPERATOR_URL`.
+- A loopback host (`localhost`, `*.localhost`, `0.0.0.0`, `127.0.0.0/8`) MUST be
+  refused: a published address that points at this device is a typo.
+- The value MUST be refused even while the data plane is disabled. It is a
+  stored document value, not listener policy, and a hand-edited file MUST NOT
+  keep an address no client could use.
+- Changing it MUST NOT rebind the listener and MUST NOT invalidate a session: it
+  is a reference value (S5-R041).
+- `status` MUST publish it as `operatorUrl = {url, source: "operator",
+  measured: false}`, where `url` is the normalised value or `null` when it does
+  not pass the rule. `url` MUST NOT be published as a bare string: the source
+  and the `measured` flag are what keep a reader from turning it into a green
+  lamp.
+- The value MUST NOT be probed. `ReachProbe` MUST NOT receive it, `Check
+  reachability` MUST NOT be offered when the published address is the only road,
+  and no surface may print it as reachable, checked or verified (S5-R079).
+- The sanitised *Copy config* export MAY carry it as
+  `dataPlane.publicUrl` with `publicUrlSource: "operator"`. It is public by
+  construction and it is the address an external bridge points clients at.
+- The screen MUST print it as its own road with its own Copy action, MUST lead
+  the card with it when it exists, and MUST keep the live tunnel road beside it.
+  A stopped or stale plane MUST NOT print it.
