@@ -785,6 +785,17 @@ class ServerRuntime(
     }
 
     /**
+     * Measures whether the data plane answers on the URLs it prints (D148).
+     *
+     * It runs outside the runtime lock on purpose: the probe dials a socket and
+     * can take up to a timeout, and a status read must never wait behind it.
+     * The host records the answer, so the next status carries the measurement
+     * with its timestamp. A stopped plane is a refusal, not a green answer.
+     */
+    fun probeDataPlane(): Map<String, Any?> =
+        superServer.probeNow()
+
+    /**
      * Re-reads the persisted super-server configuration and restarts only that
      * listener. The control plane and the agent are untouched, so an operator
      * can change exposure without dropping the supervisor.

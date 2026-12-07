@@ -107,6 +107,18 @@ class SuperServer(
 
     fun isRunning(): Boolean = running
 
+    /**
+     * Sockets accepted and not yet finished (D148).
+     *
+     * A measured count, not a configured limit: the dashboard shows how many
+     * clients the plane is serving right now, which is the difference between
+     * "the server is up" and "someone is using it".
+     */
+    fun activeConnections(): Int = clients.size
+
+    /** The ceiling [activeConnections] is bounded by, for the same line on screen. */
+    fun maxConnections(): Int = config.maxConnections
+
     // ---------------------------------------------------------------- accept
 
     private fun acceptLoop(socket: ServerSocket) {

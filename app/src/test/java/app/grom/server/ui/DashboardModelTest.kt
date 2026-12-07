@@ -27,6 +27,8 @@ class DashboardModelTest {
             "address" to "127.0.0.1:47002",
             "error" to superError,
             "stale" to superStale,
+            "connections" to if (superRunning) 2 else 0,
+            "maxConnections" to 32,
             "bridge" to mapOf(
                 "configured" to bridgeConfigured,
                 "connected" to bridgeConnected,
@@ -62,7 +64,7 @@ class DashboardModelTest {
         val dashboard = DashboardModel.build(null)
         assertEquals(DashboardModel.STATE_OFFLINE, dashboard.state)
         assertEquals(Lamp.UNKNOWN, dashboard.stateLamp)
-        assertEquals(4, dashboard.rows.size)
+        assertEquals(5, dashboard.rows.size)
         assertEquals(setOf(Lamp.UNKNOWN), dashboard.rows.map { it.lamp }.toSet())
     }
 
@@ -172,6 +174,23 @@ class DashboardModelTest {
             Lamp.UNKNOWN,
             row(DashboardModel.build(status(projects = emptyList())), "project").lamp
         )
+    }
+
+    @Test
+    fun `clients are counted only while the plane is measured running`() {
+        // D148: the row is a measurement of the live listener, so a stopped or
+        // lost plane prints nothing rather than the same "0" as an idle one.
+        val running = DashboardModel.build(status())
+        assertEquals(Lamp.ON, row(running, "clients").lamp)
+        assertEquals("2 / 32", row(running, "clients").value)
+
+        val stopped = DashboardModel.build(status(superRunning = false))
+        assertEquals(Lamp.OFF, row(stopped, "clients").lamp)
+        assertEquals(null, row(stopped, "clients").value)
+
+        val stale = DashboardModel.build(status(superStale = true))
+        assertEquals(Lamp.OFF, row(stale, "clients").lamp)
+        assertEquals(null, row(stale, "clients").value)
     }
 
     @Test

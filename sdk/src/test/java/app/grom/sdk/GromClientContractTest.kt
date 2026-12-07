@@ -16,7 +16,7 @@ class GromClientContractTest {
 
     @Test
     fun `api version is 15`() {
-        assertEquals(15, GromClient.API_VERSION)
+        assertEquals(16, GromClient.API_VERSION)
     }
 
     @Test

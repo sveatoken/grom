@@ -25,7 +25,9 @@ class ConnectModelTest {
         address: String = "127.0.0.1:47002",
         stale: Boolean = false,
         error: String? = null,
-        port: Int = 47002
+        port: Int = 47002,
+        lanAddress: String? = null,
+        probe: Map<String, Any?>? = null
     ): Map<String, Any?> = mapOf(
         "enabled" to enabled,
         "running" to running,
@@ -33,7 +35,9 @@ class ConnectModelTest {
         "address" to address,
         "stale" to stale,
         "error" to error,
-        "port" to port
+        "port" to port,
+        "lanAddress" to lanAddress,
+        "probe" to probe
     )
 
     private val grantable = listOf(
@@ -101,15 +105,209 @@ class ConnectModelTest {
     }
 
     @Test
-    fun `a wildcard bind has no single URL to print`() {
+    fun `a wildcard bind names the loopback road, and the LAN road when measured`() {
+        // D148: 0.0.0.0 has no single address to print, but loopback is still
+        // reachable on it, so a client on this phone has a URL.
         val card = ConnectModel.build(
             superBlock(bind = "PUBLIC", address = "0.0.0.0:47002"),
             publicUrl = null,
             appKeyScopes = emptyList()
         )
         assertEquals(ConnectState.PUBLIC, card.state)
-        assertNull(card.url)
+        assertEquals("http://127.0.0.1:47002", card.url)
+        assertEquals(listOf(EndpointKind.LOCAL), card.endpoints.map { it.kind })
         assertEquals(47002, card.port)
+    }
+
+    @Test
+    fun `a wildcard bind offers the measured LAN address as well`() {
+        val card = ConnectModel.build(
+            superBlock(bind = "PUBLIC", address = "0.0.0.0:47002", lanAddress = "192.168.1.5"),
+            publicUrl = null,
+            appKeyScopes = emptyList()
+        )
+        assertEquals(ConnectState.PUBLIC, card.state)
+        assertEquals("http://192.168.1.5:47002", card.lanUrl)
+        assertEquals("http://127.0.0.1:47002", card.localUrl)
+        assertEquals(listOf(EndpointKind.LAN, EndpointKind.LOCAL), card.endpoints.map { it.kind })
+        // The primary base is the widest road that exists.
+        assertEquals("http://192.168.1.5:47002", card.url)
+    }
+
+    @Test
+    fun `three roads are named side by side, never one replacing another`() {
+        val card = ConnectModel.build(
+            superBlock(bind = "LAN", address = "192.168.1.5:47002"),
+            publicUrl = "https://grom-123.free.pinggy.net",
+            appKeyScopes = emptyList()
+        )
+        assertEquals(ConnectState.TUNNEL, card.state)
+        assertEquals("https://grom-123.free.pinggy.net", card.remoteUrl)
+        assertEquals("http://192.168.1.5:47002", card.lanUrl)
+        // A LAN listener answers only on that address, so there is no loopback
+        // road to promise.
+        assertNull(card.localUrl)
+        assertEquals(listOf(EndpointKind.REMOTE, EndpointKind.LAN), card.endpoints.map { it.kind })
+        assertEquals("https://grom-123.free.pinggy.net", card.url)
+    }
+
+    @Test
+    fun `a loopback plane with a live tunnel keeps both roads`() {
+        val card = ConnectModel.build(
+            superBlock(),
+            publicUrl = "https://grom-123.free.pinggy.net",
+            appKeyScopes = emptyList()
+        )
+        assertEquals(listOf(EndpointKind.REMOTE, EndpointKind.LOCAL), card.endpoints.map { it.kind })
+    }
+
+    @Test
+    fun `a measured answer is attached to the exact URL that was probed`() {
+        val card = ConnectModel.build(
+            superBlock(
+                bind = "LAN",
+                address = "192.168.1.5:47002",
+                probe = mapOf(
+                    "atMs" to 1_700_000_000_000L,
+                    "lan" to mapOf(
+                        "url" to "http://192.168.1.5:47002",
+                        "state" to "up",
+                        "latencyMs" to 7L,
+                        "atMs" to 1_700_000_000_000L
+                    )
+                )
+            ),
+            publicUrl = null,
+            appKeyScopes = emptyList()
+        )
+        val lan = card.endpoint(EndpointKind.LAN)!!
+        assertTrue(lan.measured)
+        assertEquals(true, lan.reachable)
+        assertEquals(7L, lan.latencyMs)
+        assertEquals(1_700_000_000_000L, lan.probedAtMs)
+        // The primary road is the LAN one here (a LAN bind has no loopback
+        // road), so the card's URL is the measured one.
+        assertEquals(card.url, lan.url)
+        assertTrue(card.hasMeasuredAnswer)
+    }
+
+    @Test
+    fun `a measurement of a different address is not reused`() {
+        // The phone changed network between the probe and the render. The old
+        // "up" answers a URL that is no longer on screen, so it is dropped.
+        val card = ConnectModel.build(
+            superBlock(
+                bind = "LAN",
+                address = "192.168.1.5:47002",
+                probe = mapOf(
+                    "atMs" to 1L,
+                    "lan" to mapOf(
+                        "url" to "http://10.0.0.9:47002",
+                        "state" to "up",
+                        "latencyMs" to 4L,
+                        "atMs" to 1L
+                    )
+                )
+            ),
+            publicUrl = null,
+            appKeyScopes = emptyList()
+        )
+        assertFalse(card.endpoint(EndpointKind.LAN)!!.measured)
+        assertNull(card.endpoint(EndpointKind.LAN)!!.reachable)
+        assertFalse(card.hasMeasuredAnswer)
+    }
+
+    @Test
+    fun `a failed probe is a measured no and keeps its own colour`() {
+        val card = ConnectModel.build(
+            superBlock(
+                probe = mapOf(
+                    "atMs" to 5L,
+                    "local" to mapOf(
+                        "url" to "http://127.0.0.1:47002",
+                        "state" to "down",
+                        "code" to "PROBE_REFUSED",
+                        "latencyMs" to 2L,
+                        "atMs" to 5L
+                    )
+                )
+            ),
+            publicUrl = null,
+            appKeyScopes = emptyList()
+        )
+        val local = card.endpoint(EndpointKind.LOCAL)!!
+        assertTrue(local.measured)
+        assertEquals(false, local.reachable)
+        assertNull(local.latencyMs)
+        // A measured "did not answer" is still a measurement: the card has an
+        // answer, it is simply negative.
+        assertTrue(card.hasMeasuredAnswer)
+    }
+
+    @Test
+    fun `a tunnel address is never reported as measured, even if a probe says up`() {
+        // A phone cannot honestly probe its own public URL; the engine reports
+        // it unknown, and a hand-written "up" is not adopted either.
+        val card = ConnectModel.build(
+            superBlock(
+                probe = mapOf(
+                    "atMs" to 9L,
+                    "remote" to mapOf(
+                        "url" to "https://grom-123.free.pinggy.net",
+                        "state" to "unknown",
+                        "latencyMs" to 0L,
+                        "atMs" to 0L
+                    )
+                )
+            ),
+            publicUrl = "https://grom-123.free.pinggy.net",
+            appKeyScopes = emptyList()
+        )
+        val remote = card.endpoint(EndpointKind.REMOTE)!!
+        assertFalse(remote.measured)
+        assertNull(remote.reachable)
+    }
+
+    @Test
+    fun `a LAN URL needs a measured IPv4 literal, not a name or a wildcard`() {
+        assertNull(ConnectModel.lanUrl(null, 47002))
+        assertNull(ConnectModel.lanUrl("", 47002))
+        assertNull(ConnectModel.lanUrl("0.0.0.0", 47002))
+        assertNull(ConnectModel.lanUrl("127.0.0.1", 47002))
+        assertNull(ConnectModel.lanUrl("phone.local", 47002))
+        assertNull(ConnectModel.lanUrl("192.168.1.5", 0))
+        assertNull(ConnectModel.lanUrl("192.168.1.5", 70000))
+        assertEquals("http://192.168.1.5:47002", ConnectModel.lanUrl("192.168.1.5", 47002))
+    }
+
+    @Test
+    fun `a wildcard bind never invents a loopback URL without a port`() {
+        assertNull(ConnectModel.loopbackUrl(0))
+        assertNull(ConnectModel.loopbackUrl(70000))
+        assertEquals("http://127.0.0.1:47002", ConnectModel.loopbackUrl(47002))
+    }
+
+    @Test
+    fun `a stopped plane drops every road even when a probe says all roads were up`() {
+        val card = ConnectModel.build(
+            superBlock(
+                running = false,
+                probe = mapOf(
+                    "atMs" to 3L,
+                    "local" to mapOf("url" to "http://127.0.0.1:47002", "state" to "up", "latencyMs" to 1L, "atMs" to 3L)
+                )
+            ),
+            publicUrl = "https://grom-123.free.pinggy.net",
+            appKeyScopes = emptyList()
+        )
+        assertEquals(ConnectState.OFF, card.state)
+        assertTrue(card.endpoints.isEmpty())
+        assertNull(card.localUrl)
+        assertNull(card.lanUrl)
+        assertNull(card.remoteUrl)
+        // The probe document claimed every road was up, but a stopped plane has
+        // no road at all, so nothing was measured.
+        assertFalse(card.hasMeasuredAnswer)
     }
 
     @Test

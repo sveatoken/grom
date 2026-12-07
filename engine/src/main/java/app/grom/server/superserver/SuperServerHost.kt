@@ -15,6 +15,8 @@ import app.grom.server.superserver.auth.PasswordHash
 import app.grom.server.superserver.auth.RateLimiter
 import app.grom.server.superserver.auth.RequestSigner
 import app.grom.server.superserver.auth.SessionStore
+import app.grom.server.superserver.net.Probe
+import app.grom.server.superserver.net.ReachProbe
 import app.grom.server.superserver.plugins.lightning.LightningBackend
 import app.grom.server.superserver.plugins.lightning.LightningBackendFactory
 import app.grom.server.superserver.plugins.lightning.LightningPlugin
@@ -124,6 +126,15 @@ class SuperServerHost(
     private var startedAtMs: Long = 0L
 
     /**
+     * The last measured reachability answer, or null when nothing was probed
+     * (D148). Probing opens sockets, so it is never done from [status]; an
+     * operator action records it here and every later read reports the same
+     * measurement with its timestamp.
+     */
+    @Volatile
+    private var lastProbe: Map<String, Any?>? = null
+
+    /**
      * Whether [start] has been asked for and [stop] has not followed.
      *
      * It is what lets [saveConfig] apply a new document to a live plane without
@@ -220,10 +231,73 @@ class SuperServerHost(
      * `null` is deliberate and matches the project's convention elsewhere
      * (D80): "not measured" is a different sentence from "fine".
      */
-    private fun staleFlag(): Boolean? = when (addressFreshness()) {
+    private fun staleFlag(
+        addresses: List<InetAddress>? = SuperBindPolicy.localAddressesOrNull()
+    ): Boolean? = when (addressFreshness(addresses)) {
         BindFreshness.STALE -> true
         BindFreshness.FRESH -> false
         BindFreshness.UNKNOWN -> null
+    }
+
+    /**
+     * The device's current LAN address, measured now, or null (D148).
+     *
+     * It is the address a *client on the same network* would type. It is not
+     * the bind address: a wildcard bind has no single one, and a loopback bind
+     * has none at all. Reporting it next to `bind` lets the screen build a LAN
+     * URL for `PUBLIC` without inventing one.
+     *
+     * [addresses] is injectable so that one status read can answer both this and
+     * `stale` from the *same* measurement: two enumerations could straddle a
+     * network change and publish an address that already disagreed with the
+     * freshness beside it.
+     */
+    fun lanAddress(
+        addresses: List<InetAddress>? = SuperBindPolicy.localAddressesOrNull()
+    ): String? =
+        addresses
+            ?.let { SuperBindPolicy.selectLan(it) }
+            ?.hostAddress
+
+    /**
+     * Measures whether the plane answers on the URLs it should, and records the
+     * answer for [status] (D148).
+     *
+     * Only the routes that can honestly be probed from this process are dialled:
+     * loopback for a loopback bind, the bound address for a LAN bind, and
+     * loopback plus the current LAN address for a wildcard bind. A live tunnel's
+     * HTTPS address is **not** probed — a phone reaching its own public URL
+     * leaves through the carrier and comes back, so a failure there is not
+     * evidence about the server; the screen says "not measured" instead.
+     *
+     * No credential is used, nothing is written to disk and no secret can be
+     * produced by the exchange.
+     */
+    fun probeNow(nowMs: Long = System.currentTimeMillis()): Map<String, Any?> {
+        val targets = synchronized(lock) { probeTargetsLocked() }
+        val answers = LinkedHashMap<String, Any?>()
+        for ((name, url) in targets) {
+            answers[name] = ReachProbe.probe(url, atMs = nowMs).toJson()
+        }
+        val document = linkedMapOf<String, Any?>(
+            "atMs" to nowMs,
+            "local" to answers["local"],
+            "lan" to answers["lan"],
+            // The tunnel URL, when one is live, is deliberately "not measured".
+            "remote" to Probe.unknown().toJson()
+        )
+        lastProbe = document
+        return document
+    }
+
+    private fun probeTargetsLocked(): Map<String, String> {
+        val current = server?.takeIf { it.isRunning() } ?: return emptyMap()
+        return ReachProbe.targets(
+            bind = config.bind.name,
+            address = current.address,
+            lanAddress = lanAddress(),
+            running = true
+        )
     }
 
     /**
@@ -276,14 +350,26 @@ class SuperServerHost(
     fun status(): Map<String, Any?> {
         val current = server
         val lightningStatus = registry.find("lightning")?.status() ?: emptyMap()
+        // D148: one enumeration answers both `lanAddress` and `stale`, so the two
+        // values in this document cannot describe two different networks.
+        val addresses = SuperBindPolicy.localAddressesOrNull()
         return mapOf(
             "enabled" to config.enabled,
             "running" to (current?.isRunning() == true),
             "bind" to config.bind.name,
             "address" to addressLabel(),
+            // D148: the address a client on the same network would use, measured
+            // now. Null when there is none; a wildcard bind has no single one,
+            // but this is what turns "every interface" into a URL.
+            "lanAddress" to lanAddress(addresses),
+            "connections" to (current?.takeIf { it.isRunning() }?.activeConnections() ?: 0),
+            "maxConnections" to (current?.maxConnections() ?: config.maxConnections),
             // D114: measured on every read, never cached, because the answer
             // changes when the phone changes network. `null` = not measured.
-            "stale" to staleFlag(),
+            "stale" to staleFlag(addresses),
+            // D148: the last measured reachability answer, or null when nothing
+            // was probed. Probing is an operator action, never a status read.
+            "probe" to lastProbe,
             "port" to config.port,
             "auth" to config.auth.name,
             "passwordSet" to (config.passwordHash != null),
@@ -315,6 +401,9 @@ class SuperServerHost(
         lastError = configStore.lastError
         backendError = null
         startedAtMs = 0L
+        // D148: every (re)start is a new listener, so no measurement of the old
+        // one may be reported against it.
+        lastProbe = null
 
         if (!loaded.enabled) {
             logger("super server is disabled")
@@ -470,6 +559,9 @@ class SuperServerHost(
         runCatching { events.publish("server", mapOf("state" to "stopped")) }
         server = null
         startedAtMs = 0L
+        // D148: an answer measured against a listener that no longer exists
+        // must not survive it; the next probe measures the new one.
+        lastProbe = null
         audit("super.stop", "")
         logger("super server stopped")
     }

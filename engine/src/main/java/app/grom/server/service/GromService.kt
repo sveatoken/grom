@@ -214,6 +214,13 @@ class GromService : Service() {
 
         // ---------------------------------------------- API 10 (D94-D96)
 
+        // ---------------------------------------------- API 16 (D148)
+
+        override fun superProbeJson(): String {
+            requireSameSigner()
+            return Json.encode(runtime.probeDataPlane())
+        }
+
         override fun aiStatusJson(): String {
             requireSameSigner()
             return runtime.aiStatusJson()

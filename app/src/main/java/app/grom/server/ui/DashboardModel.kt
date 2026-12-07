@@ -45,6 +45,7 @@ object DashboardModel {
                 rows = listOf(
                     ServingRow("control", null, Lamp.UNKNOWN),
                     ServingRow("data", null, Lamp.UNKNOWN),
+                    ServingRow("clients", null, Lamp.UNKNOWN),
                     ServingRow("bridge", null, Lamp.UNKNOWN),
                     ServingRow("project", null, Lamp.UNKNOWN)
                 )
@@ -85,6 +86,24 @@ object DashboardModel {
                 address?.takeIf { it.isNotBlank() && it != "not bound" }
             }
             else -> null
+        }
+
+        // D148: how many clients the data plane is serving right now. It is a
+        // measurement of the listener, so it is only printed while it runs; a
+        // stopped plane has no clients, which is not the same as "0 busy".
+        val connections = (superBlock?.get("connections") as? Number)?.toInt() ?: 0
+        val maxConnections = (superBlock?.get("maxConnections") as? Number)?.toInt() ?: 0
+        val clientsLamp = when {
+            superError != null -> Lamp.OFF
+            superStale -> Lamp.OFF
+            superRunning -> Lamp.ON
+            superEnabled -> Lamp.OFF
+            else -> Lamp.UNKNOWN
+        }
+        val clientsValue = if (superRunning && !superStale) {
+            if (maxConnections > 0) "$connections / $maxConnections" else connections.toString()
+        } else {
+            null
         }
 
         val bridge = superBlock?.get("bridge") as? Map<*, *>
@@ -151,6 +170,7 @@ object DashboardModel {
             rows = listOf(
                 ServingRow("control", controlValue, controlLamp),
                 ServingRow("data", dataValue, dataLamp),
+                ServingRow("clients", clientsValue, clientsLamp),
                 ServingRow("bridge", bridgeValue, bridgeLamp),
                 ServingRow("project", projectValue, projectLamp)
             )

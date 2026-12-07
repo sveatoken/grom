@@ -197,8 +197,9 @@ class GromClient(
          * archive the operator chose, deploying a staged version, and reading a
          * program's releases (D144-D145); API 15 adds staging from an HTTPS URL,
          * and the rollback and health-gate actions the release list needs
-         * (D146-D147).
+         * (D146-D147); API 16 adds the measured reachability probe of the data
+         * plane, so an address is shown with an answer behind it (D148).
          */
-        const val API_VERSION: Int = 15
+        const val API_VERSION: Int = 16
     }
 }

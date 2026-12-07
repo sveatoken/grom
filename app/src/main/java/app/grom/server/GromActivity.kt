@@ -62,6 +62,8 @@ import app.grom.server.ui.AppsModel
 import app.grom.server.ui.BearerKeyModel
 import app.grom.server.ui.ConnectModel
 import app.grom.server.ui.ConnectState
+import app.grom.server.ui.Endpoint
+import app.grom.server.ui.EndpointKind
 import app.grom.server.ui.DashboardModel
 import app.grom.server.ui.DoctorModel
 import app.grom.server.ui.FactsRow
@@ -170,7 +172,13 @@ class GromActivity : Activity() {
     private lateinit var connectAuth: TextView
     private lateinit var connectScopes: TextView
     private lateinit var connectCurl: TextView
+    private lateinit var connectProbeRow: Pair<LinearLayout, TextView>
+    private lateinit var connectLocalRow: Pair<LinearLayout, TextView>
+    private lateinit var connectLanRow: Pair<LinearLayout, TextView>
+    private lateinit var connectRemoteRow: Pair<LinearLayout, TextView>
     private lateinit var connectCopyRow: Pair<LinearLayout, TextView>
+    /** Guards against a second probe thread while one is dialling (D148). */
+    private var probing = false
     private lateinit var superEnableRow: Pair<LinearLayout, TextView>
     private lateinit var superBindRow: Pair<LinearLayout, TextView>
     private lateinit var superAuthRow: Pair<LinearLayout, TextView>
@@ -482,6 +490,7 @@ class GromActivity : Activity() {
         val rows = listOf(
             "control" to R.string.serve_control,
             "data" to R.string.serve_data,
+            "clients" to R.string.serve_clients,
             "bridge" to R.string.serve_bridge,
             "project" to R.string.serve_project
         )
@@ -705,6 +714,10 @@ class GromActivity : Activity() {
         if (key == MenuModel.KEY_DOCTOR) refreshDoctor()
         // The gateway document is read when the section opens, never in a loop.
         if (key == MenuModel.KEY_AI && !aiLoaded) loadAi()
+        // D148: opening the card measures the addresses it is about to print, so
+        // "answers" is never older than the screen. The action is the same one
+        // the row offers; it runs off the UI thread.
+        if (key == MenuModel.KEY_ACCESS) probeReachability()
     }
 
     // ---------------------------------------------------------- section bodies
@@ -2626,10 +2639,33 @@ class GromActivity : Activity() {
         body.addView(gap(4))
         body.addView(text(getString(R.string.access_connect_hint), 11f, palette.muted))
         body.addView(gap(2))
+        // D148: the three roads to this server, each with its own measured
+        // answer and its own Copy. A row that has no usable address says why
+        // instead of offering a URL that would not answer.
+        connectLocalRow = actionRowState(getString(R.string.access_local_url), palette) {
+            copyEndpoint(EndpointKind.LOCAL)
+        }
+        body.addView(connectLocalRow.first)
+        body.addView(divider(palette))
+        connectLanRow = actionRowState(getString(R.string.access_lan_url), palette) {
+            copyEndpoint(EndpointKind.LAN)
+        }
+        body.addView(connectLanRow.first)
+        body.addView(divider(palette))
+        connectRemoteRow = actionRowState(getString(R.string.access_remote_url), palette) {
+            copyEndpoint(EndpointKind.REMOTE)
+        }
+        body.addView(connectRemoteRow.first)
+        body.addView(divider(palette))
         connectCopyRow = actionRowState(getString(R.string.access_copy_url), palette) {
             copyConnectUrl()
         }
         body.addView(connectCopyRow.first)
+        body.addView(divider(palette))
+        connectProbeRow = actionRowState(getString(R.string.access_check_reach), palette) {
+            probeReachability()
+        }
+        body.addView(connectProbeRow.first)
         body.addView(divider(palette))
         body.addView(gap(6))
 
@@ -2919,8 +2955,105 @@ class GromActivity : Activity() {
         }
         connectCurl.text = card.curl.orEmpty()
         connectCurl.visibility = if (card.curl == null) View.GONE else View.VISIBLE
+
+        renderEndpointRow(
+            connectLocalRow,
+            card.endpoint(EndpointKind.LOCAL),
+            getString(R.string.access_url_none_local)
+        )
+        renderEndpointRow(
+            connectLanRow,
+            card.endpoint(EndpointKind.LAN),
+            getString(R.string.access_url_none_lan)
+        )
+        renderEndpointRow(
+            connectRemoteRow,
+            card.endpoint(EndpointKind.REMOTE),
+            getString(R.string.access_url_none_remote)
+        )
         connectCopyRow.first.isEnabled = card.copyable
         connectCopyRow.first.alpha = if (card.copyable) 1f else 0.5f
+        connectCopyRow.second.text = card.url ?: getString(R.string.ui_dash)
+        connectCopyRow.second.setTextColor(
+            if (card.copyable) palette.onSurface else palette.muted
+        )
+        val canProbe = card.endpoints.isNotEmpty()
+        connectProbeRow.first.isEnabled = canProbe
+        connectProbeRow.first.alpha = if (canProbe) 1f else 0.5f
+        // "Measured" is claimed only when an answer exists for a road on screen;
+        // a probe that ran but measured nothing (no usable road) is not a
+        // measurement, and saying so would be the green lamp D148 removes.
+        connectProbeRow.second.text = if (card.hasMeasuredAnswer) {
+            getString(R.string.access_probe_done)
+        } else {
+            getString(R.string.access_probe_never)
+        }
+    }
+
+    /**
+     * One road to the server: the URL and what was measured about it (D148).
+     *
+     * A row with no usable address is disabled and says why; a row with one is
+     * tappable and copies that URL and nothing else.
+     */
+    private fun renderEndpointRow(
+        row: Pair<LinearLayout, TextView>,
+        endpoint: Endpoint?,
+        missing: String
+    ) {
+        val view = row.first
+        val value = row.second
+        if (endpoint == null) {
+            value.text = missing
+            value.setTextColor(palette.muted)
+            view.isEnabled = false
+            view.alpha = 0.5f
+            return
+        }
+        val answer = when (endpoint.reachable) {
+            true -> getString(R.string.access_probe_answers, endpoint.latencyMs ?: 0L)
+            false -> getString(R.string.access_probe_failed)
+            null -> getString(R.string.access_probe_unmeasured)
+        }
+        value.text = getString(R.string.access_endpoint_row, endpoint.url, answer)
+        value.setTextColor(if (endpoint.reachable == false) palette.negative else palette.onSurface)
+        view.isEnabled = true
+        view.alpha = 1f
+    }
+
+    /**
+     * Copies one road's URL and nothing else (D148). The URL comes from the same
+     * card the screen drew, so the value copied is by construction the one shown.
+     */
+    private fun copyEndpoint(kind: EndpointKind) {
+        val card = connectCard(status?.get("super") as? Map<*, *>)
+        val url = card.endpoint(kind)?.url
+        if (url == null) {
+            toast(getString(R.string.toast_url_unavailable))
+            return
+        }
+        copyText(url, R.string.toast_url_copied)
+    }
+
+    /**
+     * Asks the engine to prove the data plane answers, off the UI thread (D148).
+     *
+     * The probe dials a socket and can take up to a timeout per address, so the
+     * Binder call runs on a worker and the screen refreshes when it returns. The
+     * answer is stored by the engine and read back from the status document, so
+     * nothing about it lives only in this screen.
+     */
+    private fun probeReachability() {
+        if (probing || !connected) return
+        probing = true
+        connectProbeRow.second.text = getString(R.string.lightning_probing)
+        Thread {
+            runCatching { client.call("{}") { it.superProbeJson() } }
+            runOnUiThread {
+                probing = false
+                if (connected) refreshNow() else render()
+            }
+        }.start()
     }
 
     /**

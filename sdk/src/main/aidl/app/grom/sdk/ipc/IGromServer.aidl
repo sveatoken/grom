@@ -372,4 +372,20 @@ interface IGromServer {
      * grace window, so the caller must run it off the UI thread.
      */
     String appsGateJson(String json);
+
+    // ---------------------------------------------------- API 16 (D148)
+
+    /**
+     * Measures whether the data plane answers on the URLs it prints and
+     * records the answer for [statusJson]. It dials `GET /v1/health` without a
+     * credential on the loopback address, the bound LAN address, or the
+     * device's current LAN address for a wildcard bind — up to a timeout each,
+     * so the caller must run it off the UI thread.
+     *
+     * The answer is `{atMs, local, lan, remote}`; each entry is `{url, state,
+     * code, latencyMs, atMs}` or null. `state` is `up`, `down` or `unknown`;
+     * a live tunnel's HTTPS address is reported as `unknown` because a phone
+     * cannot honestly probe its own public URL. No secret is read or returned.
+     */
+    String superProbeJson();
 }
