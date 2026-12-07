@@ -25,9 +25,10 @@ tools/run-gates
 ```
 
 That builds both debug APKs, runs both JVM suites (then checks that every test
-class actually ran), the policy/ledger/IPC/flavour/embed/agent/site/fleet/hub/
-relay/provision checks and lint, in dependency order — fifteen steps in total,
-the same list CI runs.
+class actually ran, **and** that each result was produced by this run rather than
+restored from the build cache — D149), the policy/ledger/IPC/flavour/embed/agent/
+site/fleet/hub/relay/provision checks and lint, in dependency order — fifteen
+steps in total, the same list CI runs.
 
 ## 3. Release with the runtime included
 

@@ -587,6 +587,33 @@ The screen MUST offer a rollback only when `appsReleasesJson` reports a
 without rounding an unknown word up to success. Neither action may exist on the
 data plane.
 
+## 17d. API 16 — the reachability probe (D148)
+
+API version **16** adds the one method the screen calls to prove that the
+addresses it prints answer. It applies `requireSameSigner()`.
+
+| Method | Meaning |
+|---|---|
+| `superProbeJson()` | measures `GET /v1/health` on each road the current bind has, records the answer for `statusJson`, and returns `{atMs, local, lan, remote}` |
+
+### S4-R065 — a probe is a measurement, never a green lamp
+`superProbeJson` MUST dial only the URLs the plane can honestly reach from the
+same process: `127.0.0.1` for a loopback bind, the bound address for a LAN bind,
+and both `127.0.0.1` and the device's current LAN address (when one was
+measured) for a wildcard bind. The wildcard literal (`0.0.0.0`) MUST never be
+dialled. It MUST NOT send a credential and MUST NOT read a secret.
+
+Each answer MUST be `{url, state, code, latencyMs, atMs}` with `state` one of
+`up`, `down`, `unknown`. Only a `200` status line is `up`; a refusal, timeout,
+unroutable host or unreadable reply is `down` with its own code. An `https`
+address MUST be `unknown`: a phone cannot honestly probe its own public URL
+(NAT hairpin), so a failure there is not evidence.
+
+The answer MUST be stored by the engine and published by `statusJson` under
+`super.probe`, with the timestamp it was measured, and MUST be discarded when
+the listener is rebuilt. The call blocks for at most one timeout per road, so
+the caller MUST run it off the UI thread.
+
 ## 18. The embed layer a host calls (D88–D90)
 
 The Binder contract is what a *client* uses. An embedding host uses a thin

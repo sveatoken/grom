@@ -1582,8 +1582,12 @@ with chosen permissions and a single-key revocation; it is released as
 the picker plus API 14 that hand it over from the phone; they are released as
 `v0.40.0`. Phase 1AJ (D146) added the HTTPS source and API 15's staging method,
 and phase 1AK (D147) put rollback and the health gate on the phone; both are
-released as `v0.41.0`. The roadmap's §1 names T-12's remaining half (the
-directory source) as the next code action.
+released as `v0.41.0`. Phase 1AL (D148) then made the printed address a
+measured claim — a bounded `GET /v1/health` probe with its own codes, a
+timestamped answer in the status, three named roads (local, LAN, remote) each
+with its own Copy, and a clients row on the dashboard; it is released as
+`v0.42.0`. The roadmap's §1 names the physical-phone run (B2) and then T-12's
+remaining half (the directory source) as the next actions.
 
 Gate: `tools/run-gates` **15/15**, plus `AppSpecTest`, `AppPortsTest`,
 `AppSupervisorTest`, `AppSecretsTest` and `PairingTest`, plus the
@@ -1682,6 +1686,7 @@ Numbered, file-level, in dependency order. "Gate" names the check that proves it
 | T-17 ✅ | app routes (`GET /v1/apps`, control actions, logs, `GET …/releases`, `POST …/rollback`) on the data plane and the loopback proxy on the control plane | `superserver/SuperRouter.kt`, `http/Router.kt` | `SuperServerIntegrationTest`, `GatewayTest`, `AppsRouterTest` |
 | T-18 ✅ | per-app sealed secrets (sealed at rest, never in `status` or logs; *not* delivered on stdin — the launch contract builds the environment in `apps/AppLayout.kt`) | `apps/AppRegistry.kt`, `apps/AppLayout.kt`, `store/AndroidKeystoreSecretBox.kt` | `AppSecretsTest` |
 | T-19 ◐ | operator surface: apps card (list, state, deploy, rollback, gate, logs). Delivered: deploy and the release picker (1AI), the HTTPS source (1AJ) and rollback + gate (1AK) | `GromActivity.kt`, `ui/StagePick.kt`, `ui/ReleaseModel.kt` | lint + `StagePickTest` (13), `ReleaseModelTest` (11) |
+| T-43 ◐ | measured reachability: the *Public access* card prints local, LAN and remote roads, each with its own answer and Copy; `Now serving` counts clients. 1AL, released as `v0.42.0` | `superserver/net/ReachProbe.kt`, `super.../SuperServerHost.kt`, API 16, `ui/ConnectModel.kt`, `ui/DashboardModel.kt` | `ReachProbeTest` (15), `ConnectModelTest` (25), `DashboardModelTest` (13), policy #172–#176 |
 | T-20 ◐ | fixture application for tests (tiny HTTP server run by the test JVM) | `engine/src/test/java/app/grom/server/apps/fixtures/FixtureApp.kt` — a real one, used by T-11's manager test; T-12…T-17 have no fixture-consuming test yet | `AppDeployManagerTest` |
 
 ### U.3 Phase 3 — runtimes and adapters

@@ -3934,3 +3934,126 @@ API 15. Policy #170 and #171.
 
 **Found on the way.** The `appsReleasesJson` KDoc in `IGromServer.aidl` and
 `S4` claimed staged candidates are included; they are not (recorded under D146).
+
+## D148 — An address is shown with the answer behind it, and the three roads are named apart
+
+**Status:** implemented and measured on the JVM; released as `v0.42.0`; **not
+measured on a device**.
+
+**The problem.** Two things were true of the data plane and neither was
+measured. First, the status said `running`, `address` and `stale`, and none of
+those is "a request to this URL gets a reply": a socket can be bound to an
+address the network refuses to route, a firewall can drop the packet, and the
+printed address can be right while nothing answers on it. Second, the connect
+card (D142) printed **one** URL and picked it by state, so a phone with a live
+tunnel and a LAN plane showed the tunnel and hid the LAN road, and a `PUBLIC`
+bind showed *no* URL at all even though `127.0.0.1` answers on it. A client on
+the same Wi-Fi had no address to type on that screen.
+
+A survey of Homedroid (GPL-3.0, `docs/HOMEDROID.md`) was used only as a
+behavioural reference. It confirmed that the useful gap was not "another
+server": Grom already had the bind policy, staleness, rebind-on-network-change,
+bearer keys and a tunnel. The gap was honesty about reachability and the
+separate naming of local, LAN and remote.
+
+**The decision.**
+
+1. **`ReachProbe`** (`engine/.../superserver/net/ReachProbe.kt`, new) measures
+   one base URL: `GET /v1/health`, plain HTTP, no credential, a connect timeout,
+   a read timeout and a one-line cap, the socket closed on every path. Only a
+   `200` status line is `up` — a captive portal, a proxy error page or another
+   service on the port is not Grom answering. A refusal, a timeout, an
+   unroutable host and an unreadable reply keep distinct codes, the same rule
+   D141 applied to the SSH check.
+2. **What is probed is decided by the bind.** A listener bound to one address
+   answers only there: loopback for `LOOPBACK`, the bound address for `LAN`. A
+   wildcard bind answers on loopback *and* on the device's own address, so
+   `PUBLIC` is probed on both (the LAN side only when one was measured); the
+   wildcard literal itself is never dialled. Loopback is measured even when no
+   LAN address exists, because the card offers that road on a wildcard bind and
+   a road that can never be measured would be the same lie as an unproven one.
+3. **HTTPS is `unknown`, never `down`.** A phone probing its own public URL
+   leaves through the carrier and comes back; a failure there says nothing about
+   the server. Reporting it as `down` would be a fabricated diagnosis.
+4. **A probe is an operator action, not a status read.** `status` polls once a
+   second and opens no sockets. `superProbeJson()` (API 16) measures, stores the
+   answer with its timestamp, and `super.probe` republishes it. The answer is
+   discarded when the listener is rebuilt, so it can never describe a listener
+   that no longer exists.
+5. **The status publishes two more measured values**: `lanAddress` (the device's
+   current LAN IPv4) and `connections` / `maxConnections` (from the live accept
+   set). Neither is a secret.
+6. **The card names three roads.** `ConnectModel` now yields `Endpoint`s —
+   local, LAN, remote — each with its own measured state and its own Copy. The
+   primary `url` remains the widest road that exists (remote, then LAN, then
+   local), so every existing caller keeps working, and `curl` still uses the
+   placeholder rather than a key.
+7. **A measurement belongs to one URL.** `ConnectModel` attaches a probe answer
+   only when the probed URL equals the URL on screen; after a network change the
+   old `up` is dropped rather than shown against a new address.
+8. **The dashboard counts clients.** A fifth "Now serving" row shows
+   `connections / maxConnections` while the plane is measured running, and no
+   count when it is stopped or lost (the row then reads `not configured`, like
+   every other row with no measured value — the point is that it never prints
+   `0`, which would be the same sentence as "0 busy").
+
+**Proven here.** `ReachProbeTest` **15** cases, including two against a real
+loopback `ServerSocket` (a measured `200`, and a closed port reported
+`PROBE_REFUSED`) and one slow answer inside the timeout; every refusal path is
+driven through an injected exchange, so "only a `200` is up" and the four
+transport codes are measured rather than asserted by reading. `ConnectModelTest`
+**25** (10 new): the wildcard bind's loopback road and its measured LAN road,
+the three roads side by side, three roads with a live tunnel, a measured answer
+attached only to the URL it was taken against, a different address's answer
+dropped, a failed probe, a tunnel that is never "measured", the LAN-literal
+rules, the loopback port rules, and a stopped plane dropping every road.
+`DashboardModelTest` **13** (1 new: clients counted only while measured
+running). `GromClientContractTest` moves to API 16. Policy **#172–#176**.
+
+**What this deliberately does not do.** No automatic probe on a timer, no
+probing of a tunnel URL, no ICMP, no traceroute, no port scan, no new route on
+the data plane, and no new dependency: `ReachProbe` uses `java.net.Socket`. The
+app still cannot prove a *remote* client works; only that this process answers
+where it says it does.
+
+## D149 — The test gate could be satisfied by the build cache, and now it cannot
+
+**Status:** fixed and measured on this tree; the gate was re-run afterwards.
+
+**The problem.** `tools/run-gates` runs the six JVM test tasks with `--rerun` and
+its comment claims that this "forces exactly the test tasks listed here to
+execute even when the build cache holds a result for them". That claim is false.
+`--rerun` drops the up-to-date check; it does not disable the build cache. This
+project sets `org.gradle.caching=true`, so a task whose inputs are unchanged is
+still restored **FROM-CACHE**, and the JUnit XML it writes carries the *old*
+`timestamp` — i.e. evidence of an earlier execution, re-extracted with a new file
+mtime. `tools/check-test-reports` only compared the number of result files with
+the number of test classes, so a cached run passed.
+
+**Measured.** A `run-gates` started at 15:46 on this tree logged
+`sdk:testDebugUnitTest FROM-CACHE`; its XML said
+`timestamp="2026-12-07T06:07:46.322Z"`, and `examples/connect` said `06:11`. Those
+tests did not run in that gate. (The engine and app modules did run, because
+1AL changed their inputs.) Any earlier "every class actually ran" claim that
+rested on `--rerun` alone is therefore unreliable for modules whose inputs had
+not changed; the honest statement is the one this fix makes checkable.
+
+**The fix.**
+
+1. `tools/run-gates` passes `--rerun --no-build-cache` to the test tasks, and
+   records `SINCE_EPOCH` (now minus five seconds of clock slack) before starting
+   them.
+2. `tools/check-test-reports` refuses, when `SINCE_EPOCH` is set, any result
+   whose embedded `timestamp` predates it. A restored entry is rejected by the
+   evidence itself, not by the flag's presence.
+3. Policy **#177** pins both halves and the `org.gradle.caching=true` setting,
+   so a later edit that drops the flag fails the gate rather than quietly
+   weakening it.
+
+**Proof.** With the cached sdk results from the 15:46 run still on disk,
+`SINCE_EPOCH=$(date +%s) ./tools/check-test-reports` failed with
+`sdk: 5 result(s) are from an earlier execution (oldest 06:07:46)` and
+`examples/connect: 2 result(s) … (oldest 06:11:05)`, and exited 1. A fresh run
+with the fix executes them and passes. This is the second time the gate has been
+the thing that lied; the difference is that the evidence is now timestamped by
+Gradle and checked, rather than asserted in a comment.

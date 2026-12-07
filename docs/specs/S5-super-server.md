@@ -899,3 +899,32 @@ gate from the phone, and the screen MUST NOT invent either state.
   outcome the screen does not know MUST be shown as unknown, never as a success.
 - Both actions MUST be operator-only: `requireSameSigner()` Binder methods onto
   the same engine methods the loopback routes run, with no data-plane route.
+
+### S5-R079 — an address is printed with a measured answer, and the three roads are named apart (D148)
+
+The reachability of the data plane MUST be a measurement. `running`, `address`
+and `stale` describe a listener; none of them is evidence that a request to the
+printed URL gets a reply.
+
+- The probe MUST ask the unauthenticated `/v1/health` route over `http`, on the
+  loopback address for a loopback bind, on the bound address for a LAN bind, and
+  on both `127.0.0.1` and the device's current LAN address (when one was
+  measured) for a wildcard bind. The wildcard literal MUST never be dialled. It
+  MUST NOT carry a credential, a token or a signature.
+- An `https` address MUST be reported as not measured. A phone probing its own
+  public URL leaves through the carrier and comes back, so a failure there is
+  not evidence about the server and MUST NOT be reported as "down".
+- Only a `200` status line is "up". Any other status, a refusal, a timeout, an
+  unroutable host or an unreadable reply MUST be "down" with its own stable code.
+- A probe MUST NOT run from a status read. It is an operator action, its answer
+  MUST be stored with the time it was measured, and it MUST be discarded when
+  the listener is rebuilt.
+- `status` MUST publish the measured LAN address and the count of active
+  connections. Neither is a secret; the count MUST be read from the live
+  listener, and a stopped or lost plane MUST NOT print `0` as if it were busy.
+- The screen MUST name the three roads separately — local, LAN and remote — each
+  with its own Copy action, and MUST NOT offer a road that cannot answer on the
+  current bind (a LAN-bind listener does not answer on loopback).
+- A measurement MUST be attached only to the exact URL that was probed. A
+  measurement of an address the phone no longer has MUST NOT be shown against
+  the address now on screen.

@@ -47,6 +47,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **1AI — the picker hands over a document, and the phone finishes the deploy** | **done** | `ui/StagePick.kt` (new, pure Kotlin) decides the three rules on the JVM: the version offered is the store's own grammar (`ReleaseStore.isValidVersion`), the archive's name only *suggests* one, and only `content://` is a document the service may open. API 14 adds `appsStageJson`, `appsDeployJson` and `appsReleasesJson`, all behind `requireSameSigner()`; the service is the only layer with a `ContentResolver`, so it opens the picked stream and calls the same `stageInput` body the drop-box uses — every D144 check, one code path. *Hosted apps → Deliver a release* picks a ZIP, names the program and version, stages, then offers the real deploy transaction. The picker path exposed a descriptor leak in `LocalSource.stage` (the caller's stream stayed open on the four refusals decided before a read), now closed on every path. No new route, no new dependency, no directory or HTTPS source (T-13). D145, S4-R062 |
 | **1AJ — a candidate can be fetched over HTTPS, and the transport's rules are its own** | **done** | `apps/source/HttpSource.kt` (new, pure Kotlin) is the second producer of the staging tree: one operator URL, **HTTPS only** (`http://` is refused before a socket is opened), **no redirect** (a `3xx` is a refusal, not a second host), and a **cap on the download** checked against the declared length first and against the bytes actually read second; the body is then handed to the same `LocalSource.stage`, so the archive checks are not re-implemented. A read failure keeps a transport code (`STAGE_HTTP_FAILED`/`STAGE_HTTP_TOO_LARGE`) instead of becoming `STAGE_UNREADABLE`; the URL is never stored or logged, only its host is a label. `AndroidAppManager.stageUrl()` takes the same `deployLock`; `POST /grom/v1/apps/stage-url` is loopback-only and API 15 adds `appsStageUrlJson`; *Hosted apps → Install from URL* is the screen. No new dependency. D146, S4-R063, S5-R077 |
 | **1AK — the phone can roll back and measure, from the same documents the routes publish** | **done** | `ui/ReleaseModel.kt` (new, pure Kotlin) is the only place that decides the three screen rules: a rollback is offered only when the server reports a `previous` release, a staged candidate is not drawn as a release (it is not one until a deploy promotes it), and a gate outcome is read from the measured answer — an unknown word is unknown, never "passed". The hosted program's dialog gains *Releases* and *Check health now*, and the Releases dialog offers *Roll back to previous* only when the server reports a previous release, naming both versions in the confirmation. API 15 adds `appsRollbackJson` and `appsGateJson`, `requireSameSigner()` methods onto the same engine methods the loopback routes run. No new route, no data-plane path. D147, S4-R064, S5-R078 |
+| **1AL — an address is shown with the answer behind it, and the three roads are named apart** | **done** | `superserver/net/ReachProbe.kt` (new, pure Kotlin + one socket) measures one base URL: `GET /v1/health` over plain HTTP, no credential, a connect timeout, a read timeout and a one-line cap, with stable codes for a refusal, a timeout, an unroutable host and an unreadable reply, and only a `200` status line is `up`. What is dialled follows the bind (loopback for `LOOPBACK`, the bound LAN address for `LAN`, and loopback plus the measured LAN address for `PUBLIC`); an `https` tunnel address is `unknown`, because a phone cannot honestly probe its own public URL. `SuperServerHost` publishes `lanAddress`, `connections`/`maxConnections` and the last timestamped `probe`, and discards it when the listener is rebuilt; API 16 adds `superProbeJson`, which records the answer for status. `ui/ConnectModel.kt` yields up to three `Endpoint`s — local, LAN, remote — each with its own measured state and its own Copy, while the primary `url` stays the widest road. The dashboard's *Now serving* strip gains a `clients` row. The Homedroid survey is recorded in `docs/HOMEDROID.md` as behaviour only, with the GPL boundary stated. No new route, no new dependency. D148, S4-R065, S5-R079 |
 | **1B — core hardening** | **done (runtime half)** | the manifest became `apps/AppSpec.kt` + `AppSpecValidator` (stable refusal codes), the allocator `apps/AppPorts.kt`, the health arithmetic `apps/AppSupervisor.kt`, and the release store `apps/ReleaseStore.kt` (T-03, D134); beside them `apps/AppLayout.kt`, `apps/AppRegistry.kt` (atomic, sealed secrets), `apps/AppLauncher.kt`, `apps/AppLogBuffer.kt` (D126, D128). `proc/ChildProcess.kt`, `adapters/` and `auth/Scope.kt` do not exist yet |
 | **2 — Application Manager MVP** | **code-complete (runtime half), not closed** | `apps/AndroidAppManager.kt`, `apps/AppBackup.kt` (D129), `apps/AppPowerPolicy.kt` + `service/AppWakeLock.kt` (D130), the fourteen `/grom/v1/apps/*` control routes, Binder API 15, `Meni → Hosted apps` (D126). The **gateway** (T-16/T-17) landed as phase 1Y, so a program is now reachable through the authenticated data plane. The deploy transaction (T-11) is phase 1AB, the candidate sources are 1AH/1AJ, and 1AK adds rollback and the gate to the phone. Still missing: dependency installation, the **directory** source (the last half of T-12), and any *name* in front of the gateway — a program is servable to a caller holding `apps.call`, but not publishable to the world |
 | **3 — runtimes and adapters** | blocked by 2 | `apps/runtime/`, `adapters/`, LND |
@@ -54,7 +55,7 @@ Task ids (`T-nn`) match §U of the master plan.
 | **5 — backup, CLI, advanced** | blocked by 4 | `backup/`, `cli/` |
 | **6 — production** | blocked by 5 | signing key, soak, review |
 
-Current version: `0.41.0` (versionCode 43). **Phase 1AJ** (a deploy candidate
+Current version: `0.42.0` (versionCode 44). **Phase 1AJ** (a deploy candidate
 fetched over HTTPS, T-13, D146) and **phase 1AK** (rollback and the health gate
 on the phone, API 15, D147) are released as `v0.41.0` and are described in §22
 and §23. 1AJ adds one loopback route and no dependency; 1AK adds two Binder
@@ -62,10 +63,15 @@ methods and no route. Together they raise `GromClient.API_VERSION` from 14 to 15
 and add three Binder methods. The fifteen gates in `tools/run-gates` are the
 baseline; every phase below adds tests, not gates that replace them.
 
+**Phase 1AL (D148)** — the measured reachability probe and the three named
+roads — is released as `v0.42.0`. It adds one Binder method (API 16) and no
+route, and it is described in §24. The gate-cache defect found while verifying
+it is §25 (D149).
+
 **Phases 1AA (T-04), 1AB (T-11), 1AC (D137, D138), 1AD, 1AE, 1AF, 1AG, 1AH,
-1AI, 1AJ and 1AK are released as `v0.33.0`, `v0.34.0`, `v0.35.0`, `v0.36.0`,
-`v0.37.0`, `v0.38.0`, `v0.39.0`, `v0.40.0` and `v0.41.0`.** They are described
-in §13–§23.
+1AI, 1AJ, 1AK and 1AL are released as `v0.33.0`, `v0.34.0`, `v0.35.0`,
+`v0.36.0`, `v0.37.0`, `v0.38.0`, `v0.39.0`, `v0.40.0`, `v0.41.0` and
+`v0.42.0`.** They are described in §13–§24.
 "Done" on a row means the code and its JVM tests are in the tagged tree and the
 release workflow built and published both APKs — not that anything was measured
 on a physical phone (B2). For 1AC specifically, the live edge was exercised from
@@ -75,7 +81,11 @@ the host key and a request carried end to end through the tunnel were measured
 §15.3 rather than smoothed over. The renewal moment of a full 60-minute session
 and everything on a physical device were not measured.
 
-**The next concrete action** is **the directory source (the last half of T-12)**.
+**The next concrete action**, in order, is: (1) a **B2 run on a physical phone**
+with the `v0.42.0` APK, because six releases of behaviour (the tunnel, the
+connect card, app keys, staging, releases, the measured roads) are still
+unmeasured on glass; then (2) the **directory source (the last half of
+T-12)**.
 The ZIP half landed as 1AH, the way an operator **hands** Grom the archive
 landed as 1AI (`ACTION_GET_CONTENT` → `appsStageJson` → the same `LocalSource`),
 and the network road landed as 1AJ (`appsStageUrlJson` → `HttpSource` →
@@ -1083,7 +1093,7 @@ Tasks closed, each mapped to the class that actually exists:
 | T-34–T-36 — server-wide encrypted backup and restore | **Not built.** The wording here used to say "landed (D129)", but D129 landed `apps/AppBackup.kt`: a per-program directory archive with a SHA-256 manifest and an all-or-nothing restore. The server-wide container those tasks name — `backup/BackupFormat.kt` with AEAD and PBKDF2, `backup/BackupService.kt`, `backup/RestoreReport.kt` — does not exist, and `BackupFormatTest`/`BackupRoundTripTest` do not exist either |
 | T-21 — binary runtime | Out of scope: Android denies `execve` of app storage (APPS.md §3.1), so a second native runtime needs the native-library route first |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 171), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #111–#115; the tool now has 177), `docs/APPS.md`.
 
 ---
 
@@ -1117,7 +1127,7 @@ Still open, and why:
 | A UI that edits one secret without replacing the definition | the definition dialog installs whole documents today |
 | Real-device behaviour | no phone and no emulator in this environment (B2) |
 
-Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 171), `docs/APPS.md`.
+Gate: `tools/test-policy` **148/148** at the time (this phase added #116–#120; the tool now has 177), `docs/APPS.md`.
 
 ---
 
@@ -1161,7 +1171,7 @@ hostname for which client) — the tunnel or a relay remains how the world reach
 the data plane; and the deploy transaction (T-11), which landed as phase 1AB (§14)
 in, now has a gate (T-04, §13), and still has no source (T-12/T-13).
 
-Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 171), `GatewayTest` (15
+Gate: `tools/test-policy` **148/148** at the time (1Y added #127–#132; the tool now has 177), `GatewayTest` (15
 cases against a real loopback program), `AppsRouterTest` (13 cases), `docs/APPS.md`
 §5.4a, `docs/specs/S5-super-server.md` S5-R066.
 
@@ -1220,7 +1230,7 @@ pointers are flipped, and the program is started again. No network, no compiler.
 A start that fails after the swap is reported **beside** the rollback, not folded
 into it: the version did change, and hiding that would hide which one is on disk.
 
-Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 171), `ReleaseStoreTest`
+Gate: `tools/test-policy` **148/148** at the time (1Z added #133–#136; the tool now has 177), `ReleaseStoreTest`
 (34 cases on the JVM, 23 when 1Z landed), `AppReleaseManagerTest` (5 cases), `AppsRouterTest`
 (13 cases), `RouterTest` (`AppsRoutesTest` adds the three control-plane routes),
 `docs/APPS.md` §5.4a, `docs/specs/S5-super-server.md` S5-R067.
@@ -1279,7 +1289,7 @@ changes. The streak, not the running total, is what passes the gate.
 landed as **1AB** (§14); the sources that produce a candidate (T-12/T-13); a UI
 action for `prove`/`requireGate`; and any measurement on a physical phone.
 
-Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 171), `HealthGateTest`
+Gate: `tools/test-policy` **148/148** at the time (1AA added #137–#142; the tool now has 177), `HealthGateTest`
 (15 cases), `HealthGateRunnerTest` (6 cases), `AppProbeTest` (6 cases against a
 real loopback `ServerSocket`), `AppHealthGateManagerTest` (7 cases, three of them
 exercising a real spawn, and one of those answering it on the port the manager
@@ -1909,3 +1919,92 @@ phone. This phase closes the loop.
 2. **No release pinning or pruning UI**, no "promote this release" action, no
    gate scheduling. The list shows what the store reports; the actions are the
    two the routes already had.
+
+---
+
+## 24. An address is shown with the answer behind it (D148, 1AL)
+
+Implemented after `v0.41.0`; released as `v0.42.0`. The survey
+that motivated it is recorded in `docs/HOMEDROID.md` (behaviour only; GPL
+boundary stated). The delta was not "another server": Grom already had the bind
+policy, staleness, rebind-on-network-change, bearer keys and the SSH edge. The
+gap was that nothing proved an address answers, and that the card printed one
+road where a phone has up to three.
+
+| The piece | File | What it is |
+|---|---|---|
+| The probe | `engine/.../superserver/net/ReachProbe.kt` (new) | one base URL, `GET /v1/health`, no credential, bounded, stable codes |
+| The recording | `SuperServerHost.probeNow()` | stores the answer with its timestamp; cleared on every (re)start |
+| The status | `super.lanAddress`, `super.connections`, `super.maxConnections`, `super.probe` | measured values, no secret |
+| The Binder | API 16 `superProbeJson()` | behind `requireSameSigner()`, no new route |
+| The card | `app/.../ui/ConnectModel.kt` | three `Endpoint`s — local, LAN, remote — each with its own measured state and Copy |
+| The dashboard | `ui/DashboardModel.kt` | a fifth *Now serving* row: `connections / maxConnections` |
+
+### 24.1 The rules
+
+1. **Only a `200` status line is "up".** A refusal, a timeout, an unroutable
+   host and an unreadable reply keep distinct codes; a captive portal or another
+   service on the port is not Grom answering.
+2. **What is dialled follows the bind.** Loopback for `LOOPBACK`, the bound
+   address for `LAN`; a wildcard bind is dialled on loopback and on the measured
+   LAN address (when one exists). The wildcard literal itself is never dialled.
+3. **`https` is `unknown`.** A phone probing its own public URL leaves through
+   the carrier and comes back; a failure there is not evidence about the server.
+4. **A probe is an operator action.** `status` opens no sockets; the answer is
+   stored with its timestamp and dropped when the listener is rebuilt.
+5. **A measurement belongs to one URL.** After a network change the old `up` is
+   not shown against the new address.
+6. **A LAN listener does not answer on loopback.** The card names only the roads
+   the current bind actually serves.
+
+### 24.2 Proven here
+
+`ReachProbeTest` **15** cases (the unauthenticated request, a `200`, every
+non-200, the four transport codes, an exchange that throws, `https` unknown,
+what is not a base URL, the default port, a real loopback server, a closed port,
+the target rules per bind, a stopped plane, an unprobed result, a slow answer);
+`ConnectModelTest` **25** (10 new: the wildcard's loopback road, the wildcard's
+LAN road, the three roads side by side, the loopback + tunnel pair, a measured
+answer attached to its own URL, a different address's measurement dropped, a
+failed probe, a tunnel that is never "measured", the LAN-literal rules, the
+loopback port rules, and a stopped plane dropping every road);
+`DashboardModelTest` **13** (1 new: clients counted only while measured
+running). Policy **#172–#176**.
+
+### 24.3 Not proven, and deliberately not done
+
+1. **No physical phone** — the four card rows, Copy, the background probe and
+   the Doze case are unmeasured (B2).
+2. **No periodic probe**, no probe of a tunnel URL, no ICMP, no traceroute, no
+   port scan, no new route on the data plane, no dependency.
+3. **A remote client's success is still not provable from the phone.** The app
+   can prove that this process answers where it says it does; it cannot prove
+   that a stranger reached it through a carrier.
+
+---
+
+## 25. The test gate could be satisfied by the build cache (D149)
+
+Found while verifying 1AL, not caused by it. `tools/run-gates` ran the six JVM
+test tasks with `--rerun` and its own comment claimed that this defeats the build
+cache. It does not: `--rerun` drops the up-to-date check, and this project sets
+`org.gradle.caching=true`, so a module whose inputs did not change is still
+restored **FROM-CACHE** with the *old* JUnit `timestamp`. `check-test-reports`
+only compared result files with test classes, so a cached run passed.
+
+**Measured:** a gate started at 15:46 logged `sdk:testDebugUnitTest FROM-CACHE`
+while its XML said `06:07:46Z`; `examples/connect` said `06:11`. Those tests had
+not run. Any earlier "every class ran" claim resting on `--rerun` alone was
+unreliable for unchanged modules.
+
+**Fixed:** the runner passes `--rerun --no-build-cache`, records `SINCE_EPOCH`
+before the tests start, and hands it to `check-test-reports`, which now rejects
+any result whose embedded timestamp predates it. CI (`setup-gradle` caches the
+build cache) gets the same two lines. Policy **#177** pins the runner, the
+checker, CI and the `org.gradle.caching=true` setting.
+
+**Proof:** with the 15:46 cached results still on disk,
+`SINCE_EPOCH=$(date +%s) ./tools/check-test-reports` failed with
+`sdk: 5 result(s) are from an earlier execution (oldest 06:07:46)` and
+`examples/connect: 2 result(s) … (oldest 06:11:05)`, exit 1. The final gate run
+below uses the fixed invocation and its results are timestamped by this run.

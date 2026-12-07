@@ -297,7 +297,7 @@ check "the doctor block is three fields and stays out of the exports" \
 #     kept its own literal that nobody bumped. The runtime must therefore report
 #     the SDK constant and carry no numeric literal of its own.
 check "the runtime reports the SDK's API version, not its own literal" \
-  bash -c "grep -q 'override fun apiVersion(): Int = GromClient.API_VERSION' $MAIN/ServerRuntime.kt && ! grep -qE 'override fun apiVersion\(\): Int = [0-9]' $MAIN/ServerRuntime.kt && grep -q 'const val API_VERSION: Int = 15' sdk/src/main/java/app/grom/sdk/GromClient.kt"
+  bash -c "grep -q 'override fun apiVersion(): Int = GromClient.API_VERSION' $MAIN/ServerRuntime.kt && ! grep -qE 'override fun apiVersion\(\): Int = [0-9]' $MAIN/ServerRuntime.kt && grep -q 'const val API_VERSION: Int = 16' sdk/src/main/java/app/grom/sdk/GromClient.kt"
 
 # 49. a phone can hold two Groms (D85). The embedding host must be able to pick
 #     the loopback control port, and a port that is taken must be reported as
@@ -822,7 +822,7 @@ check "hosted programs are managed from the app, through the Binder only" \
 #      API 15 adds the HTTPS source and the release actions; every method on all
 #      three is gated exactly like the older ones (D126-D129, D145-D147).
 check "every hosted-program Binder method goes through the signer gate" \
-  bash -c "grep -q 'const val API_VERSION: Int = 15' sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q 'assertEquals(15, GromClient.API_VERSION)' sdk/src/test/java/app/grom/sdk/GromClientContractTest.kt && A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && for m in 'String appsStatusJson()' 'String appsActionJson(String json)' 'String appsInstallJson(String json)' 'String appsLogsJson(String json)' 'String appsBackupJson(String json)' 'String appsBackupsJson(String json)' 'String appsRestoreJson(String json)' 'String appsStageJson(String json)' 'String appsDeployJson(String json)' 'String appsReleasesJson(String json)' 'String appsStageUrlJson(String json)' 'String appsRollbackJson(String json)' 'String appsGateJson(String json)'; do grep -qF \"\$m\" \$A || exit 1; done && test \"\$(grep -c 'override fun apps.*Json' $MAIN/service/GromService.kt)\" -eq 13 && test \"\$(grep -A1 'override fun apps.*Json' $MAIN/service/GromService.kt | grep -c 'requireSameSigner()')\" -eq 13"
+  bash -c "grep -q 'const val API_VERSION: Int = 16' sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q 'assertEquals(16, GromClient.API_VERSION)' sdk/src/test/java/app/grom/sdk/GromClientContractTest.kt && A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && for m in 'String appsStatusJson()' 'String appsActionJson(String json)' 'String appsInstallJson(String json)' 'String appsLogsJson(String json)' 'String appsBackupJson(String json)' 'String appsBackupsJson(String json)' 'String appsRestoreJson(String json)' 'String appsStageJson(String json)' 'String appsDeployJson(String json)' 'String appsReleasesJson(String json)' 'String appsStageUrlJson(String json)' 'String appsRollbackJson(String json)' 'String appsGateJson(String json)'; do grep -qF \"\$m\" \$A || exit 1; done && test \"\$(grep -c 'override fun apps.*Json' $MAIN/service/GromService.kt)\" -eq 13 && test \"\$(grep -A1 'override fun apps.*Json' $MAIN/service/GromService.kt | grep -c 'requireSameSigner()')\" -eq 13"
 
 # 121. The menu legend is derived from the menu, not maintained beside it
 #      (D131). A legend written as a second list drifts the first time a
@@ -1151,7 +1151,7 @@ check "the release screen reuses the store's version grammar and sends no path" 
 #      layer that opens it (D145, S4-R062). A `file://` URI or a bare path would
 #      be a caller naming any file the process can read.
 check "a picked archive is opened as a content document, never as a path" \
-  bash -c 'S=engine/src/main/java/app/grom/server/service/GromService.kt && grep -q "private fun openPicked(raw: String)" "$S" && grep -q "if (uri.scheme != \"content\") return null" "$S" && grep -q "contentResolver.openInputStream(uri)" "$S" && grep -q "LocalSource.Codes.PICK_INVALID" "$S" && P=engine/src/main/java/app/grom/server/apps/source/LocalSource.kt && grep -q "const val PICK_INVALID = \"STAGE_PICK_INVALID\"" "$P" && A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && grep -q "String appsStageJson(String json);" "$A" && grep -q "String appsDeployJson(String json);" "$A" && grep -q "String appsReleasesJson(String json);" "$A" && C=sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q "const val API_VERSION: Int = 15" "$C"'
+  bash -c 'S=engine/src/main/java/app/grom/server/service/GromService.kt && grep -q "private fun openPicked(raw: String)" "$S" && grep -q "if (uri.scheme != \"content\") return null" "$S" && grep -q "contentResolver.openInputStream(uri)" "$S" && grep -q "LocalSource.Codes.PICK_INVALID" "$S" && P=engine/src/main/java/app/grom/server/apps/source/LocalSource.kt && grep -q "const val PICK_INVALID = \"STAGE_PICK_INVALID\"" "$P" && A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && grep -q "String appsStageJson(String json);" "$A" && grep -q "String appsDeployJson(String json);" "$A" && grep -q "String appsReleasesJson(String json);" "$A" && C=sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q "const val API_VERSION: Int = 16" "$C"'
 
 # 168. The bytes arrive from a caller and are closed on every path, and the
 #      staging body is shared with the drop-box path (D145). A stream left open
@@ -1179,7 +1179,53 @@ check "the phone rolls back and gates from the server's own documents" \
 #      method is behind the signature gate (D146, D147). A method that exists on
 #      the service but not in the AIDL is one no outside client can call.
 check "api 15 declares the https source and the two release actions" \
-  bash -c 'A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && grep -q "String appsStageUrlJson(String json);" "$A" && grep -q "String appsRollbackJson(String json);" "$A" && grep -q "String appsGateJson(String json);" "$A" && C=sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q "const val API_VERSION: Int = 15" "$C" && S=engine/src/main/java/app/grom/server/service/GromService.kt && grep -q "override fun appsStageUrlJson(" "$S" && grep -q "override fun appsRollbackJson(" "$S" && grep -q "override fun appsGateJson(" "$S" && M=engine/src/main/java/app/grom/server/service/GromService.kt && test "$(grep -A1 "override fun apps\(StageUrl\|Rollback\|Gate\)Json" "$M" | grep -c "requireSameSigner()")" -eq 3'
+  bash -c 'A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && grep -q "String appsStageUrlJson(String json);" "$A" && grep -q "String appsRollbackJson(String json);" "$A" && grep -q "String appsGateJson(String json);" "$A" && C=sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q "const val API_VERSION: Int = 16" "$C" && S=engine/src/main/java/app/grom/server/service/GromService.kt && grep -q "override fun appsStageUrlJson(" "$S" && grep -q "override fun appsRollbackJson(" "$S" && grep -q "override fun appsGateJson(" "$S" && M=engine/src/main/java/app/grom/server/service/GromService.kt && test "$(grep -A1 "override fun apps\(StageUrl\|Rollback\|Gate\)Json" "$M" | grep -c "requireSameSigner()")" -eq 3'
+
+
+# 172. The reachability probe is a measurement of the one route that needs no
+#      credential (D148). Only a 200 status line is "up"; a refusal, a timeout,
+#      an unroutable host and an unreadable reply keep their own codes, and an
+#      https address is "unknown" because a phone cannot honestly probe its own
+#      public URL. The file is pure Kotlin apart from the one socket exchange.
+check "a reachability answer comes from an unauthenticated health request" \
+  bash -c 'P=engine/src/main/java/app/grom/server/superserver/net/ReachProbe.kt && test -f "$P" && ! grep -qE "import android\." "$P" && grep -q "const val HEALTH_PATH: String = \"/v1/health\"" "$P" && grep -q "append(\"GET \").append(HEALTH_PATH)" "$P" && ! sed -n "/private fun requestFor/,/^    }/p" "$P" | grep -qi "authorization" && grep -q "return parts\[1\] == \"200\"" "$P" && grep -q "if (target.secure) return Probe.unknown(target.url)" "$P" && grep -q "const val MAX_STATUS_LINE: Int = 160" "$P" && grep -q "runCatching { socket.close() }" "$P" && T=engine/src/test/java/app/grom/server/superserver/net/ReachProbeTest.kt && grep -q "an https address is unknown, never down" "$T" && grep -q "each transport failure keeps its own code" "$T" && grep -q "the request asks the unauthenticated health route and carries no credential" "$T"'
+
+# 173. A probe is an operator action recorded for status, not something a status
+#      read does (D148). Status is polled once a second; opening a socket there
+#      would make the screen a source of network traffic and would put a timeout
+#      in front of every read. The answer is dropped when the listener is
+#      rebuilt, and the two counts beside it are read from the live listener.
+#      `lanAddress` and `stale` come from one interface enumeration so that a
+#      document cannot name an address and a freshness measured a moment apart.
+check "a probe is stored for status and discarded when the listener is rebuilt" \
+  bash -c 'H=engine/src/main/java/app/grom/server/superserver/SuperServerHost.kt && grep -q "fun probeNow(" "$H" && grep -q "lastProbe = document" "$H" && grep -q "\"probe\" to lastProbe" "$H" && grep -q "val addresses = SuperBindPolicy.localAddressesOrNull()" "$H" && grep -q "\"lanAddress\" to lanAddress(addresses)" "$H" && grep -q "\"stale\" to staleFlag(addresses)" "$H" && grep -q "activeConnections()" "$H" && [ "$(grep -c "lastProbe = null" "$H")" -ge 2 ] && ! sed -n "/fun status(): Map<String, Any?>/,/^    }/p" "$H" | grep -q "probeNow(" && S=engine/src/main/java/app/grom/server/superserver/SuperServer.kt && grep -q "fun activeConnections(): Int = clients.size" "$S" && grep -q "fun maxConnections(): Int" "$S" && R=engine/src/main/java/app/grom/server/ServerRuntime.kt && grep -q "fun probeDataPlane(): Map<String, Any?>" "$R"'
+
+# 174. API 16 exposes the probe to the phone, behind the signature gate (D148).
+#      A method on the service that is not in the AIDL is one no client can call,
+#      and the version is where a client compiles against it.
+check "api 16 declares the reachability probe behind the signature gate" \
+  bash -c 'A=sdk/src/main/aidl/app/grom/sdk/ipc/IGromServer.aidl && grep -q "String superProbeJson();" "$A" && C=sdk/src/main/java/app/grom/sdk/GromClient.kt && grep -q "const val API_VERSION: Int = 16" "$C" && S=engine/src/main/java/app/grom/server/service/GromService.kt && grep -q "override fun superProbeJson(): String" "$S" && test "$(grep -A2 "override fun superProbeJson" "$S" | grep -c "requireSameSigner()")" -eq 1 && K=sdk/src/test/java/app/grom/sdk/GromClientContractTest.kt && grep -q "assertEquals(16, GromClient.API_VERSION)" "$K"'
+
+# 175. The card names three roads and attaches a measurement only to the URL it
+#      was taken against (D148). A phone that changed network must not show an
+#      old "up" over a new address, and each road is copied on its own.
+check "the connect card names three roads and owns each measurement" \
+  bash -c 'P=app/src/main/java/app/grom/server/ui/ConnectModel.kt && grep -q "enum class EndpointKind { LOCAL, LAN, REMOTE }" "$P" && grep -q "fun lanUrl(" "$P" && grep -q "fun loopbackUrl(" "$P" && grep -q "if (measuredUrl.trimEnd" "$P" && grep -q "!= url.trimEnd" "$P" && ! grep -qE "import android\." "$P" && A=app/src/main/java/app/grom/server/GromActivity.kt && grep -q "copyEndpoint(EndpointKind.LOCAL)" "$A" && grep -q "copyEndpoint(EndpointKind.LAN)" "$A" && grep -q "copyEndpoint(EndpointKind.REMOTE)" "$A" && grep -q "it.superProbeJson()" "$A" && T=app/src/test/java/app/grom/server/ui/ConnectModelTest.kt && grep -q "three roads are named side by side, never one replacing another" "$T" && grep -q "a measurement of a different address is not reused" "$T"'
+
+# 176. The dashboard counts clients from the live listener (D148), and the
+#      Homedroid comparison stays a comparison (GPL-3.0 reference, Apache-2.0
+#      tree): no source file, package or asset of it is in this repository.
+check "clients are counted, and no reference code entered the tree" \
+  bash -c 'D=app/src/main/java/app/grom/server/ui/DashboardModel.kt && grep -q "ServingRow(\"clients\"" "$D" && grep -q "connections" "$D" && T=app/src/test/java/app/grom/server/ui/DashboardModelTest.kt && grep -q "clients are counted only while the plane is measured running" "$T" && grep -q "serve_clients" app/src/main/res/values/strings.xml && N=docs/HOMEDROID.md && test -f "$N" && grep -q "GPL-3.0" "$N" && grep -q "No file was copied" "$N" && ! grep -rniE "dev\.homedroid|import homedroid" engine/src app/src sdk/src --include="*.kt"'
+
+# 177. The test gate cannot be satisfied by the build cache (D149). `--rerun`
+#      alone does not disable `org.gradle.caching`: a task whose inputs are
+#      unchanged is restored FROM-CACHE with the *old* JUnit timestamp, so the
+#      gate could report every class "ran" while nothing executed. The runner
+#      must pass `--no-build-cache` and give the reports checker a start time,
+#      and the checker must refuse any result older than that.
+check "the test gate cannot pass on results restored from the build cache" \
+  bash -c 'R=tools/run-gates && grep -q -- "--rerun --no-build-cache" "$R" && grep -q "SINCE_EPOCH=\"\$since\"" "$R" && grep -q "SINCE_EPOCH=\"\$since\" ./tools/check-test-reports" "$R" && Y=.github/workflows/ci.yml && grep -q -- "--rerun --no-build-cache" "$Y" && grep -q "SINCE_EPOCH=\$since ./tools/check-test-reports" "$Y" && C=tools/check-test-reports && grep -q "SINCE_EPOCH" "$C" && grep -q "timestamp=" "$C" && grep -q "restored from cache\|earlier execution" "$C" && grep -q "date -u -d" "$C" && grep -q "org.gradle.caching=true" gradle.properties'
 
 echo
 TOTAL=$((PASS + FAIL))

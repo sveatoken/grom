@@ -64,6 +64,28 @@ module() {
       FAIL=$((FAIL + 1))
       continue
     fi
+    # D149: a result restored FROM-CACHE is a file about an old execution, not
+    # evidence of this one. The embedded `timestamp` is the execution time, which
+    # Gradle does not rewrite when it extracts a cached entry; a fresh execution
+    # is always at or after SINCE_EPOCH. Without this, `--rerun` alone is enough
+    # to go green while the tests never ran.
+    if [ -n "${SINCE_EPOCH:-}" ]; then
+      local stale=0 oldest="" file stamp measured
+      for file in "$dir"/TEST-*.xml; do
+        stamp=$(sed -n 's/.*<testsuite[^>]* timestamp="\([^"]*\)".*/\1/p' "$file" | head -1)
+        [ -z "$stamp" ] && continue
+        measured=$(date -u -d "$stamp" +%s 2>/dev/null) || continue
+        if [ "$measured" -lt "$SINCE_EPOCH" ]; then
+          stale=$((stale + 1))
+          [ -z "$oldest" ] || [ "$stamp" \< "$oldest" ] && oldest="$stamp"
+        fi
+      done
+      if [ "$stale" -ne 0 ]; then
+        echo "  FAIL $dir: $stale result(s) are from an earlier execution (oldest $oldest), not this run" >&2
+        FAIL=$((FAIL + 1))
+        continue
+      fi
+    fi
     echo "  ok   $dir: $ran classes, $tests tests"
   done
 }

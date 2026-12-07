@@ -39,12 +39,22 @@ step "build (APKs for the signing gate)" gradle_run \
   :testapps:samecert:assembleDebug \
   :testapps:foreigncert:assembleDebug
 
-# `--rerun` forces exactly the test tasks listed here to execute even when the
-# build cache holds a result for them. That is deliberate: a cached entry once
-# restored five result files for the whole engine suite (a filtered run had
-# written it), the gate went green, and "all tests pass" meant "43 of ~840
-# ran". A gate that can be satisfied by the cache is not a gate. Compilation
-# stays cached; only the tests always run.
+# `--rerun` forces exactly the test tasks listed here to execute, and
+# `--no-build-cache` is what makes that true (D149). `--rerun` drops the
+# up-to-date check but does **not** disable the build cache: with
+# `org.gradle.caching=true` (this project) a task whose inputs are unchanged is
+# still restored FROM-CACHE, and its JUnit XML carries the *old* `timestamp`.
+# That was measured: a gate run started at 15:46 reported `sdk:testDebugUnitTest
+# FROM-CACHE` and the XML said 06:07. A cached entry once restored five result
+# files for the whole engine suite (a filtered run had written it), the gate went
+# green, and "all tests pass" meant "43 of ~840 ran". A gate that can be
+# satisfied by the cache is not a gate.
+#
+# `SINCE_EPOCH` is the second belt: `check-test-reports` refuses any XML whose
+# embedded `timestamp` predates the moment the tests were told to start, so the
+# lie cannot return through a dropped flag or a different runner.
+#
+# Compilation stays cached; only the tests always run.
 #
 # The result files are removed first, and the run is checked afterwards, because
 # the same lie arrives by a second road: `tools/test-agent` runs this same task
@@ -57,15 +67,18 @@ jvm_tests() {
   rm -rf engine/build/test-results sdk/build/test-results \
     examples/connect/build/test-results examples/embedded/build/test-results \
     app/build/test-results
-  gradle_run \
+  # Five seconds of slack for a coarse clock, then every result must be newer.
+  local since
+  since=$(( $(date +%s) - 5 ))
+  SINCE_EPOCH="$since" gradle_run \
     :engine:testMeshDebugUnitTest \
     :sdk:testDebugUnitTest \
     :examples:connect:testDebugUnitTest \
     :examples:embedded:testDebugUnitTest \
     :app:testServer29DebugUnitTest \
     :app:testPeripheral26DebugUnitTest \
-    --rerun &&
-    ./tools/check-test-reports
+    --rerun --no-build-cache &&
+    SINCE_EPOCH="$since" ./tools/check-test-reports
 }
 
 step "JVM tests (engine, sdk, both examples and both flavours)" jvm_tests

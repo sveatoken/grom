@@ -302,6 +302,41 @@ POST
   `acknowledgePublicBind=true`. It still requires a credential. This is the
   mode to use behind a reverse proxy, not the mode to leave running.
 
+### 5.1 Which address a client uses (D148)
+
+A phone can have up to **three roads** to the same server, and they are not
+interchangeable. *Public access* in the app prints each one separately, with its
+own Copy action:
+
+| road | URL shape | exists when |
+|---|---|---|
+| **local** | `http://127.0.0.1:<port>` | the bind is `LOOPBACK` or `PUBLIC` |
+| **LAN** | `http://<device LAN IPv4>:<port>` | the bind is `LAN` (the bound address) or `PUBLIC` (the address measured now) |
+| **remote** | the tunnel's `https://<host>` | a public-URL tunnel is live and exactly one is |
+
+A listener bound to one specific address answers **only** on that address, so a
+`LAN` bind has no loopback URL and a `LOOPBACK` bind has no LAN URL. `PUBLIC`
+answers on both, which is why it can print two.
+
+`running`, `address` and `stale` describe the listener; none of them proves that
+a request gets a reply. The status therefore also carries:
+
+- `lanAddress` — the device's current LAN IPv4, measured on every read (or
+  `null`);
+- `connections` / `maxConnections` — how many clients the listener is serving
+  right now, from the live accept set;
+- `probe` — the **last measured** reachability answer, or `null` when nothing
+  was probed. Each entry is `{url, state, code, latencyMs, atMs}` with `state`
+  one of `up`, `down`, `unknown`.
+
+Probing is an operator action (`Check reachability`, API 16 `superProbeJson`),
+never a status read: it dials `GET /v1/health` without a credential over plain
+HTTP, bounded by a timeout, and requires a `200` status line. An `https` tunnel
+address is reported as `unknown`, because a phone probing its own public URL
+leaves through the carrier and comes back; a failure there would say nothing
+about the server. A measurement is attached only to the exact URL that was
+probed, and it is discarded when the listener is rebuilt.
+
 Grom speaks plain HTTP in-process. Put a TLS terminator (Caddy, nginx) or an
 encrypted tunnel (WireGuard, Tailscale, an SSH tunnel) in front of the port
 **before** exposing it. Without one:
@@ -362,6 +397,13 @@ vector), `RelayUrlTest`, `RemoteBridgeHintTest`, `SuperStatusDocumentTest` and
 Nothing here has been run on a physical device or benchmarked; those tests are
 the only evidence. The UI path, the Android Keystore seal and the actual network
 bind of a LAN/PUBLIC address are code-reviewed, not measured.
+
+The reachability probe (D148) has its own JVM tests: `ReachProbeTest` binds a
+real loopback `ServerSocket`, measures an actual `200`, a closed port and a slow
+answer, and drives every refusal through an injected exchange, so the codes and
+the "only `200` is up" rule are measured, not asserted by reading. What is **not**
+measured is the phone's own LAN path: a probe from the device to its own LAN
+address, under Doze, on a real Wi-Fi network.
 
 ## 9. The `referral` field in status
 
