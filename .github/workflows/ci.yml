@@ -72,12 +72,23 @@ jobs:
           # variant the gates and CI run (the two differ only in a manifest).
           #
           # D149: `--no-build-cache` is not optional. `setup-gradle` caches the
-          # Gradle build cache, and `--rerun`/a fresh checkout do not disable it:
-          # an unchanged module is restored FROM-CACHE with the *old* JUnit
-          # timestamp. The gate records a start time and check-test-reports
-          # rejects any result that predates it.
+          # Gradle build cache, and a fresh checkout does not disable it: an
+          # unchanged module is restored FROM-CACHE with the *old* JUnit
+          # timestamp. So the runner mirrors `tools/run-gates`: it removes the
+          # result directories (which makes each test task out of date) and
+          # disables the cache; the recorded start time then lets
+          # check-test-reports reject anything older.
+          #
+          # `--rerun` is a *task* option, not a global one: placed before the
+          # task names it is rejected with "Unknown command-line option
+          # '--rerun'" (measured on the v0.42.0 tag, run 47896477654). It is
+          # therefore not used here; deleting the outputs is what forces the
+          # run, exactly as in the local gate.
+          rm -rf engine/build/test-results sdk/build/test-results \
+            examples/connect/build/test-results examples/embedded/build/test-results \
+            app/build/test-results
           since=$(( $(date +%s) - 5 ))
-          SINCE_EPOCH=$since gradle --no-daemon --stacktrace --rerun --no-build-cache \
+          SINCE_EPOCH=$since gradle --no-daemon --stacktrace --no-build-cache \
             :engine:testMeshDebugUnitTest \
             :sdk:testDebugUnitTest \
             :examples:connect:testDebugUnitTest \

@@ -2000,8 +2000,12 @@ unreliable for unchanged modules.
 **Fixed:** the runner passes `--rerun --no-build-cache`, records `SINCE_EPOCH`
 before the tests start, and hands it to `check-test-reports`, which now rejects
 any result whose embedded timestamp predates it. CI (`setup-gradle` caches the
-build cache) gets the same two lines. Policy **#177** pins the runner, the
-checker, CI and the `org.gradle.caching=true` setting.
+build cache) deletes the five `test-results` directories instead, because
+`--rerun` is a *task* option: prefixing the task names with it is rejected
+("Unknown command-line option '--rerun'") — measured on the `v0.42.0` tag in run
+`47896477654`, where that step failed and no release was published. Policy
+**#177** pins the runner, the checker, CI and the `org.gradle.caching=true`
+setting, and rejects the broken CI invocation.
 
 **Proof:** with the 15:46 cached results still on disk,
 `SINCE_EPOCH=$(date +%s) ./tools/check-test-reports` failed with

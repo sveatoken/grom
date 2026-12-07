@@ -4019,6 +4019,8 @@ where it says it does.
 ## D149 — The test gate could be satisfied by the build cache, and now it cannot
 
 **Status:** fixed and measured on this tree; the gate was re-run afterwards.
+The CI half of the fix was itself wrong and is corrected below; it failed on the
+`v0.42.0` tag (run `47896477654`) and no release had been published.
 
 **The problem.** `tools/run-gates` runs the six JVM test tasks with `--rerun` and
 its comment claims that this "forces exactly the test tasks listed here to
@@ -4042,13 +4044,29 @@ not changed; the honest statement is the one this fix makes checkable.
 
 1. `tools/run-gates` passes `--rerun --no-build-cache` to the test tasks, and
    records `SINCE_EPOCH` (now minus five seconds of clock slack) before starting
-   them.
+   them. `--rerun` is a *task* option, and the script places it after the task
+   names, which is where Gradle accepts it.
 2. `tools/check-test-reports` refuses, when `SINCE_EPOCH` is set, any result
    whose embedded `timestamp` predates it. A restored entry is rejected by the
    evidence itself, not by the flag's presence.
 3. Policy **#177** pins both halves and the `org.gradle.caching=true` setting,
    so a later edit that drops the flag fails the gate rather than quietly
    weakening it.
+4. CI does the same thing the local runner does, but by deleting the result
+   directories rather than passing `--rerun`: prefixing the task names with
+   `--rerun` is rejected ("Unknown command-line option '--rerun'"), because the
+   option belongs to a task and not to the command line.
+
+**The second defect, measured.** The first version of the CI fix passed
+`gradle --no-daemon --stacktrace --rerun --no-build-cache <tasks>`. On the
+`v0.42.0` tag that step died immediately with
+`Unknown command-line option '--rerun'.` (CI run `47896477654`, job
+`146900296714`), printing Gradle's help text. The local gate never showed it
+because `run-gates` puts the flag after the tasks. A fresh checkout does not
+make unchanged modules run again, so CI now removes the five `test-results`
+directories — which makes each test task out of date — and passes
+`--no-build-cache` so the cache cannot satisfy them. Policy #177 rejects both the
+old invocation and the old assertion that pinned it.
 
 **Proof.** With the cached sdk results from the 15:46 run still on disk,
 `SINCE_EPOCH=$(date +%s) ./tools/check-test-reports` failed with

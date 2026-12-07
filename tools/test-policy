@@ -1224,8 +1224,15 @@ check "clients are counted, and no reference code entered the tree" \
 #      gate could report every class "ran" while nothing executed. The runner
 #      must pass `--no-build-cache` and give the reports checker a start time,
 #      and the checker must refuse any result older than that.
+#
+#      CI must not prefix the task names with `--rerun`: that is a *task*
+#      option, and Gradle rejects it before the tasks ("Unknown command-line
+#      option '--rerun'", measured on the v0.42.0 tag in run 47896477654). CI
+#      therefore removes the result directories, which is what makes each test
+#      task out of date, and passes `--no-build-cache` so the cache cannot
+#      satisfy them.
 check "the test gate cannot pass on results restored from the build cache" \
-  bash -c 'R=tools/run-gates && grep -q -- "--rerun --no-build-cache" "$R" && grep -q "SINCE_EPOCH=\"\$since\"" "$R" && grep -q "SINCE_EPOCH=\"\$since\" ./tools/check-test-reports" "$R" && Y=.github/workflows/ci.yml && grep -q -- "--rerun --no-build-cache" "$Y" && grep -q "SINCE_EPOCH=\$since ./tools/check-test-reports" "$Y" && C=tools/check-test-reports && grep -q "SINCE_EPOCH" "$C" && grep -q "timestamp=" "$C" && grep -q "restored from cache\|earlier execution" "$C" && grep -q "date -u -d" "$C" && grep -q "org.gradle.caching=true" gradle.properties'
+  bash -c 'R=tools/run-gates && grep -q -- "--rerun --no-build-cache" "$R" && grep -q "SINCE_EPOCH=\"\$since\"" "$R" && grep -q "SINCE_EPOCH=\"\$since\" ./tools/check-test-reports" "$R" && Y=.github/workflows/ci.yml && grep -q -- "--no-build-cache" "$Y" && ! grep -q -- "--rerun --no-build-cache" "$Y" && ! grep -q "gradle --no-daemon --stacktrace --rerun" "$Y" && grep -q "rm -rf engine/build/test-results" "$Y" && grep -q "SINCE_EPOCH=\$since ./tools/check-test-reports" "$Y" && C=tools/check-test-reports && grep -q "SINCE_EPOCH" "$C" && grep -q "timestamp=" "$C" && grep -q "restored from cache\|earlier execution" "$C" && grep -q "date -u -d" "$C" && grep -q "org.gradle.caching=true" gradle.properties'
 
 echo
 TOTAL=$((PASS + FAIL))
